@@ -1,13 +1,13 @@
 # KingFazl
 
-Persian RTL dashboard for manually composing and sending a single message through an explicitly connected Telegram Business account.
+A Persian RTL dashboard for preparing a message to a public Telegram username and opening the official Telegram chat for manual review and sending.
 
-## Required environment variables
+## Environment variables
 
-- `TELEGRAM_BOT_TOKEN`: Telegram bot token, stored only on the server.
-- `TELEGRAM_BUSINESS_CONNECTION_IDS`: comma-separated Business connection IDs explicitly authorized for this app.
+- `ADMIN_PASSWORD`: dashboard login password.
+- `SESSION_SECRET`: long, random secret used to sign the dashboard session cookie.
 
-Copy `.env.example` to `.env.local` for local development. In production, add the values in Vercel Environment Variables. Never commit real secrets.
+No Telegram bot token, Business connection, phone number, login code, or Telegram session is required or stored.
 
 ## Run locally
 
@@ -16,10 +16,11 @@ npm install
 npm run dev
 ```
 
-## Delivery rules
+## Sending model and safety
 
-- This app uses the official Telegram Bot API Business `sendMessage` method.
-- Each message is entered and sent manually to one numeric chat ID.
-- Telegram enforces the connected account's chat access and reply permissions.
-- The app does not use MTProto userbots, scrape contacts, bulk-DM arbitrary users, or bypass Telegram limits.
-- A standard bot token alone is insufficient: the bot must be configured for Business and explicitly connected by the account owner. Add only connection IDs that Telegram has authorized.
+- The dashboard accepts a public Telegram username and message text.
+- It opens the official `https://t.me/<username>?text=...` handoff link.
+- The user reviews the recipient and message and presses Send inside Telegram.
+- The dashboard does not log into personal accounts, store Telegram sessions, or send messages directly.
+- Direct Telegram sending API routes are disabled.
+- The activity list records only prepared drafts/handoffs in the current browser session; it does not claim delivery.
