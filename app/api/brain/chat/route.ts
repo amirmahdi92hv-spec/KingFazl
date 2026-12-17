@@ -5,7 +5,7 @@ export const runtime = "nodejs";
 export const maxDuration = 30;
 
 export async function POST(request: NextRequest) {
-  const apiKey = process.env.OPENROUTER_API_KEY;
+  const apiKey = process.env.NOVIN_API_KEY;
   if (!apiKey) {
     return NextResponse.json(
       { error: "برای فعال‌کردن مغز هوشمند، اتصال ارائه‌دهنده مدل لازم است." },
@@ -19,15 +19,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "پیام معتبر ارسال نشده است." }, { status: 400 });
   }
 
-  const model = process.env.OPENROUTER_MODEL || "openrouter/free";
+  const model = process.env.NOVIN_MODEL || "openai/gpt-4o";
   try {
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    const response = await fetch("https://iapi.novin.cloud/v1/chat/completions", {
       method: "POST",
       headers: {
         "Authorization": `Bearer ${apiKey}`,
         "Content-Type": "application/json",
-        "HTTP-Referer": process.env.APP_URL || "https://kingfazl-app.vercel.app",
-        "X-Title": "KingFazl Brain"
       },
       body: JSON.stringify({
         model,
