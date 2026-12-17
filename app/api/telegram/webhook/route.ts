@@ -1,0 +1,38 @@
+import { NextRequest, NextResponse } from "next/server";
+
+export const runtime = "nodejs";
+
+export async function POST(request: NextRequest) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  if (!token || !secret) return NextResponse.json({ ok: false }, { status: 503 });
+
+  if (request.headers.get("x-telegram-bot-api-secret-token") !== secret) {
+    return NextResponse.json({ ok: false }, { status: 401 });
+  }
+
+  const update = await request.json().catch(() => null);
+  const message = update?.message;
+  const text = typeof message?.text === "string" ? message.text.trim() : "";
+  const chatId = message?.chat?.id;
+
+  if (!chatId || !/^\/start(?:\s|$)/.test(text)) {
+    return NextResponse.json({ ok: true });
+  }
+
+  const appUrl = "https://kingfazl-app.vercel.app";
+  const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      chat_id: chatId,
+      text: "به KingFazl خوش آمدی. برای بازکردن پنل روی دکمه زیر بزن:",
+      reply_markup: {
+        inline_keyboard: [[{ text: "ورود به مینی‌اپ KingFazl", web_app: { url: appUrl } }]]
+      }
+    })
+  });
+
+  if (!response.ok) return NextResponse.json({ ok: false }, { status: 502 });
+  return NextResponse.json({ ok: true });
+}
