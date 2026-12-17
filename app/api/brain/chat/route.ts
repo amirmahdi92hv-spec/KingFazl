@@ -5,10 +5,12 @@ export const runtime = "nodejs";
 export const maxDuration = 30;
 
 export async function POST(request: NextRequest) {
-  const apiKey = process.env.NOVIN_API_KEY;
-  if (!apiKey) {
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+
+  if (!apiToken || !accountId) {
     return NextResponse.json(
-      { error: "برای فعال‌کردن مغز هوشمند، اتصال ارائه‌دهنده مدل لازم است." },
+      { error: "اتصال Cloudflare کامل نیست؛ API Token و Account ID باید در تنظیمات سرور ثبت شوند." },
       { status: 503 }
     );
   }
@@ -19,36 +21,51 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "پیام معتبر ارسال نشده است." }, { status: 400 });
   }
 
-  const model = process.env.NOVIN_MODEL || "openai/gpt-4o";
+  const model = process.env.CLOUDFLARE_MODEL || "@cf/meta/llama-3.2-1b-instruct";
   try {
-    const response = await fetch("https://iapi.novin.cloud/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: "system", content: BRAIN_SYSTEM_PROMPT }, ...messages],
-        temperature: 0.6,
-        max_tokens: 1200
-      }),
-      signal: AbortSignal.timeout(25000)
-    });
+    const response = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "system", content: BRAIN_SYSTEM_PROMPT }, ...messages],
+          temperature: 0.6,
+          max_tokens: 700,
+        }),
+        signal: AbortSignal.timeout(25000),
+      }
+    );
 
     const data = await response.json().catch(() => null);
     if (!response.ok) {
+      const providerMessage =
+        data?.errors?.[0]?.message ||
+        data?.error?.message ||
+        "Cloudflare Workers AI پاسخ نداد.";
       return NextResponse.json(
-        { error: data?.error?.message || "ارائه‌دهنده هوش مصنوعی پاسخ نداد." },
+        { error: providerMessage },
         { status: response.status === 429 ? 429 : 502 }
       );
     }
+
     const answer = data?.choices?.[0]?.message?.content;
     if (typeof answer !== "string" || !answer.trim()) {
-      return NextResponse.json({ error: "پاسخ معتبری از مدل دریافت نشد." }, { status: 502 });
+      return NextResponse.json(
+        { error: data?.errors?.[0]?.message || "پاسخ معتبری از مدل دریافت نشد." },
+        { status: 502 }
+      );
     }
+
     return NextResponse.json({ answer, model: data?.model || model });
   } catch {
-    return NextResponse.json({ error: "ارتباط با موتور هوش مصنوعی برقرار نشد." }, { status: 502 });
+    return NextResponse.json(
+      { error: "ارتباط با موتور هوش مصنوعی Cloudflare برقرار نشد." },
+      { status: 502 }
+    );
   }
 }
