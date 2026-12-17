@@ -3,7 +3,7 @@ import { Redis } from "@upstash/redis";
 
 export const runtime = "nodejs";
 const redis = Redis.fromEnv();
-const QUEUE_KEY = "kingfazl:admin-notifications";
+const QUEUE_KEY = "kingfazl:notifications";
 
 export async function GET(request: NextRequest) {
   const secret = process.env.BRIDGE_SECRET;
