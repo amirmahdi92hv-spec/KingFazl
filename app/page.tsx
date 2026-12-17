@@ -91,8 +91,8 @@ export default function Home() {
             <section className="panel compose">
               <div className="panel-head"><div><h3>ارسال پیام جدید</h3><p>پیام را برای یک گفت‌وگوی مجاز آماده کن.</p></div><span className="tag"><ShieldCheck size={14}/> ارسال رسمی تلگرام</span></div>
               <label>حساب کاری فرستنده</label>
-              <select value={connection} onChange={e=>setConnection(e.target.value)}><option value="">انتخاب اتصال کاری مجاز</option>{(process.env.NEXT_PUBLIC_BUSINESS_CONNECTIONS || "").split(",").filter(Boolean).map((id,i)=><option key={id} value={id}>حساب کاری {i+1}</option>)}</select>
-              <div className="field-note">اتصال‌ها باید قبلاً توسط مالک حساب در Telegram Business مجاز شده باشند.</div>
+              <input value={connection} onChange={e=>setConnection(e.target.value.trim())} placeholder="شناسه Business Connection مجاز"/>
+              <div className="field-note">شناسه را فقط از اتصال مجاز Telegram Business وارد کن؛ همان شناسه باید در تنظیمات سرور نیز در TELEGRAM_BUSINESS_CONNECTION_IDS ثبت شده باشد.</div>
               <label>شناسه عددی گفت‌وگو</label>
               <input value={recipient} onChange={e=>setRecipient(e.target.value)} placeholder="مثلاً 123456789" inputMode="numeric"/>
               <div className="field-note">شناسه فقط برای همین ارسال استفاده می‌شود و به دفترچه مخاطبان اضافه نمی‌شود.</div>
