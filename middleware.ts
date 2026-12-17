@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-
 const COOKIE = "kingfazl_session";
-
 async function validSession(value: string | undefined, secret: string) {
   if (!value) return false;
   const [payload, signature] = value.split(".");
@@ -13,20 +11,13 @@ async function validSession(value: string | undefined, secret: string) {
   const expected = Array.from(new Uint8Array(signed), b => b.toString(16).padStart(2, "0")).join("");
   return signature.length === expected.length && signature === expected;
 }
-
 export async function middleware(request: NextRequest) {
   const secret = process.env.SESSION_SECRET;
   const valid = secret && await validSession(request.cookies.get(COOKIE)?.value, secret);
   if (valid) return NextResponse.next();
-
-  if (request.nextUrl.pathname.startsWith("/api/")) {
-    return NextResponse.json({ error: "ابتدا وارد پنل مدیریت شوید." }, { status: 401 });
-  }
+  if (request.nextUrl.pathname.startsWith("/api/")) return NextResponse.json({ error: "ابتدا وارد پنل مدیریت شوید." }, { status: 401 });
   const url = new URL("/login", request.url);
   url.searchParams.set("next", request.nextUrl.pathname);
   return NextResponse.redirect(url);
 }
-
-export const config = {
-  matcher: ["/((?!login|api/auth|api/telegram/webhook|api/telegram/setup|_next/static|_next/image|favicon.ico).*)"]
-};
+export const config = { matcher: ["/((?!login|api/auth|api/telegram/webhook|_next/static|_next/image|favicon.ico).*)"] };
