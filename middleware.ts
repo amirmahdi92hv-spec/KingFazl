@@ -12,6 +12,7 @@ async function validSession(value: string | undefined, secret: string) {
   return signature.length === expected.length && signature === expected;
 }
 export async function middleware(request: NextRequest) {
+  if (request.nextUrl.pathname === "/") return NextResponse.next();
   const secret = process.env.SESSION_SECRET;
   const valid = secret && await validSession(request.cookies.get(COOKIE)?.value, secret);
   if (valid) return NextResponse.next();
