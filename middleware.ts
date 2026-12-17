@@ -21,4 +21,4 @@ export async function middleware(request: NextRequest) {
   url.searchParams.set("next", request.nextUrl.pathname);
   return NextResponse.redirect(url);
 }
-export const config = { matcher: ["/((?!login|api/auth|api/telegram/webhook|_next/static|_next/image|favicon.ico).*)"] };
+export const config = { matcher: ["/((?!login|api/auth|api/telegram/webhook|api/notifications/next|_next/static|_next/image|favicon.ico).*)"] };
