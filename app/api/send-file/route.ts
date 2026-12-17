@@ -2,7 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 
+function originAllowed(request: NextRequest) {
+  return request.headers.get("origin") === request.nextUrl.origin;
+}
+
 export async function POST(request: NextRequest) {
+  if (!originAllowed(request)) {
+    return NextResponse.json({ error: "درخواست از مبدأ نامعتبر پذیرفته نمی‌شود." }, { status: 403 });
+  }
+
   try {
     const token = process.env.TELEGRAM_BOT_TOKEN;
     const allowed = (process.env.TELEGRAM_BUSINESS_CONNECTION_IDS ?? "").split(",").map(x => x.trim()).filter(Boolean);
