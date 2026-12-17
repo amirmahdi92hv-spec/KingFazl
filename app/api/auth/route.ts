@@ -3,7 +3,15 @@ import { createSession, SESSION_COOKIE } from "@/lib/session";
 
 export const runtime = "nodejs";
 
+function originAllowed(request: NextRequest) {
+  return request.headers.get("origin") === request.nextUrl.origin;
+}
+
 export async function POST(request: NextRequest) {
+  if (!originAllowed(request)) {
+    return NextResponse.json({ error: "درخواست از مبدأ نامعتبر پذیرفته نمی‌شود." }, { status: 403 });
+  }
+
   const password = process.env.ADMIN_PASSWORD;
   const secret = process.env.SESSION_SECRET;
   if (!password || !secret) {
