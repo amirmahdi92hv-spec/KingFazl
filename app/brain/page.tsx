@@ -42,8 +42,9 @@ export default function BrainPage() {
     event.preventDefault();
     const text = draft.trim();
     if (!text || busy) return;
-    const next: Message[] = [...messages, { role: "user", content: text }].slice(-20);
-    setMessages(old => [...old, { role: "user", content: text }]);
+    const userMessage: Message = { role: "user", content: text };
+    const next: Message[] = [...messages, userMessage].slice(-20);
+    setMessages(old => [...old, userMessage]);
     setDraft("");
     setBusy(true);
     setError("");
