@@ -12,7 +12,8 @@
     "next": "15.5.29",
     "react": "19.1.1",
     "react-dom": "19.1.1",
-    "lucide-react": "^0.468.0"
+    "lucide-react": "^0.468.0",
+    "@upstash/redis": "^1.34.3"
   },
   "devDependencies": {
     "@types/node": "^22.15.30",
