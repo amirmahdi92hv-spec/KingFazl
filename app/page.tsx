@@ -54,7 +54,7 @@ export default function Home() {
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark">K</div><div><b>KingFazl</b><small>COMMUNICATION CENTER</small></div></div>
       <div className="workspace"><span className="online-dot"/> فضای کاری شخصی</div>
-      <div className="nav-caption">فضای مدیریت</div>
+      <div className="nav-caption">فضای مدیریت</div>\n      <a className="nav-item" href="/brain"><MessageSquare size={18}/> مغز هوشمند KingFazl</a>
       {nav.map(item => <button key={item.label} className={tab === item.label ? "nav-item active" : "nav-item"} onClick={() => setTab(item.label)}><item.icon size={18}/>{item.label}</button>)}
       <div className="side-bottom"><div className="secure"><ShieldCheck size={18}/><div><b>ارسال با تأیید شما</b><small>هیچ رمز یا کد ورود تلگرام ذخیره نمی‌شود</small></div></div><div className="profile"><div className="avatar">KF</div><div><b>{displayName || "کاربر"}</b><small>حساب کاربری</small></div></div></div>
     </aside>
