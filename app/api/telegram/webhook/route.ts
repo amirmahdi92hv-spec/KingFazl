@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
-  const appUrl = "https://kingfazl-app.vercel.app/brain";
+  const appUrl = "https://kingfazl-app.vercel.app";
   const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST",
     headers: { "content-type": "application/json" },
