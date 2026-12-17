@@ -8,6 +8,7 @@ type Log = { id: number; recipient: string; preview: string; status: "ارسال
 export default function Home() {
   const [recipient, setRecipient] = useState("");
   const [message, setMessage] = useState("");
+  const [file, setFile] = useState<File | null>(null);
   const [connection, setConnection] = useState("");
   const [schedule, setSchedule] = useState("");
   const [query, setQuery] = useState("");
@@ -18,24 +19,34 @@ export default function Home() {
   const [tab, setTab] = useState("داشبورد");
 
   const visibleLogs = useMemo(() => logs.filter(x => (x.recipient + x.preview).includes(query)), [logs, query]);
-  const clear = () => { setRecipient(""); setMessage(""); setSchedule(""); };
+  const clear = () => { setRecipient(""); setMessage(""); setFile(null); setSchedule(""); };
 
   async function sendNow() {
     setNotice("");
-    if (!recipient.trim() || !message.trim() || !connection) {
-      setNotice("شناسه گفت‌وگو، متن پیام و حساب کاری مجاز را مشخص کن.");
+    if (!recipient.trim() || (!message.trim() && !file) || !connection) {
+      setNotice("شناسه گفت‌وگو، متن یا فایل پیام و حساب کاری مجاز را مشخص کن.");
       return;
     }
     setBusy(true);
     try {
-      const response = await fetch("/api/send", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chatId: recipient.trim(), text: message.trim(), businessConnectionId: connection })
-      });
+      let response: Response;
+      if (file) {
+        const payload = new FormData();
+        payload.set("chatId", recipient.trim());
+        payload.set("businessConnectionId", connection);
+        payload.set("caption", message.trim());
+        payload.set("file", file);
+        response = await fetch("/api/send-file", { method: "POST", body: payload });
+      } else {
+        response = await fetch("/api/send", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ chatId: recipient.trim(), text: message.trim(), businessConnectionId: connection })
+        });
+      }
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "ارسال انجام نشد.");
-      setLogs(old => [{ id: Date.now(), recipient, preview: message.slice(0, 72), status: "ارسال‌شده", time: new Date().toLocaleString("fa-IR") }, ...old]);
+      setLogs(old => [{ id: Date.now(), recipient, preview: file ? file.name : message.slice(0, 72), status: "ارسال‌شده", time: new Date().toLocaleString("fa-IR") }, ...old]);
       setNotice("پیام با موفقیت به تلگرام تحویل داده شد.");
       clear();
     } catch (error) {
@@ -87,7 +98,7 @@ export default function Home() {
               <div className="field-note">شناسه فقط برای همین ارسال استفاده می‌شود و به دفترچه مخاطبان اضافه نمی‌شود.</div>
               <div className="label-row"><label>متن پیام</label><span>{message.length.toLocaleString("fa-IR")} / ۴۰۹۶</span></div>
               <textarea value={message} maxLength={4096} onChange={e=>setMessage(e.target.value)} placeholder="متن پیام خود را اینجا بنویس..." rows={6}/>
-              <div className="attach-row"><button className="attach" disabled title="آپلود فایل در نسخه بعدی اضافه می‌شود"><Paperclip size={16}/> پیوست فایل <small>به‌زودی</small></button><span>فعلاً ارسال متن فعال است.</span></div>
+              <div className="attach-row"><label className="attach"><Paperclip size={16}/> پیوست فایل <small>{file ? file.name : "انتخاب فایل"}</small><input type="file" hidden onChange={e=>setFile(e.target.files?.[0] ?? null)} accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip"/></label><span>حداکثر حجم فایل: ۲۰ مگابایت</span></div>
               <div className="schedule-box"><div className="schedule-title"><CalendarClock size={17}/><div><b>زمان‌بندی ارسال</b><small>در نسخه فعلی ارسال فوری و ذخیره پیش‌نویس فعال است.</small></div></div><input type="datetime-local" value={schedule} onChange={e=>setSchedule(e.target.value)} disabled/><span className="soon">به‌زودی</span></div>
               {notice && <div className={notice.includes("موفقیت") || notice.includes("پیش‌نویس") ? "notice success" : "notice"}>{notice}</div>}
               <div className="form-actions"><button className="secondary-btn" onClick={saveDraft}>ذخیره پیش‌نویس</button><button className="primary-btn" onClick={sendNow} disabled={busy || paused}>{busy ? "در حال ارسال..." : <><Send size={17}/> ارسال پیام</>}</button></div>
