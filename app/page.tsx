@@ -67,7 +67,7 @@ export default function Home() {
       <div className="side-bottom"><div className="secure"><ShieldCheck size={18}/><div><b>اتصال امن</b><small>توکن فقط روی سرور نگهداری می‌شود</small></div></div><div className="profile"><div className="avatar">KF</div><div><b>مدیر سیستم</b><small>حساب سازمانی</small></div><ChevronDown size={16}/></div></div>
     </aside>
     <section className="main">
-      <header className="topbar"><div><div className="crumb">فضای کاری <span>/</span> {tab}</div><h1>{tab === "داشبورد" ? "مرکز ارتباطات" : tab}</h1></div><div className="top-actions"><span className="date">{new Date().toLocaleDateString("fa-IR", { dateStyle: "long" })}</span><button className="icon-btn" aria-label="اعلان‌ها"><Bell size={18}/></button><div className="avatar">KF</div></div></header>
+      <header className="topbar"><div><div className="crumb">فضای کاری <span>/</span> {tab}</div><h1>{tab === "داشبورد" ? "مرکز ارتباطات" : tab}</h1></div><div className="top-actions"><button className="logout-btn" onClick={async()=>{await fetch("/api/auth",{method:"DELETE"});window.location.href="/login";}}>خروج</button><span className="date">{new Date().toLocaleDateString("fa-IR", { dateStyle: "long" })}</span><button className="icon-btn" aria-label="اعلان‌ها"><Bell size={18}/></button><div className="avatar">KF</div></div></header>
       <div className="content">
         {tab === "داشبورد" || tab === "ارسال پیام" ? <>
           <div className="welcome"><div><h2>سلام، خوش اومدی 👋</h2><p>پیام‌های کاری مجاز تلگرام را از یک پنل مدیریت کن.</p></div><div className="live-pill"><span className="online-dot"/> پنل آماده ثبت پیام</div></div>
