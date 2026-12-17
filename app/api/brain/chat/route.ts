@@ -34,8 +34,9 @@ export async function POST(request: NextRequest) {
         body: JSON.stringify({
           model,
           messages: [{ role: "system", content: BRAIN_SYSTEM_PROMPT }, ...messages],
+          chat_template_kwargs: { enable_thinking: false },
           temperature: 0.6,
-          max_tokens: 700,
+          max_completion_tokens: 700,
         }),
         signal: AbortSignal.timeout(25000),
       }
@@ -56,7 +57,7 @@ export async function POST(request: NextRequest) {
     const answer = data?.choices?.[0]?.message?.content;
     if (typeof answer !== "string" || !answer.trim()) {
       return NextResponse.json(
-        { error: data?.errors?.[0]?.message || "پاسخ معتبری از مدل دریافت نشد." },
+        { error: data?.errors?.[0]?.message || "مدل پاسخ متنی برنگرداند؛ دوباره تلاش کن." },
         { status: 502 }
       );
     }
