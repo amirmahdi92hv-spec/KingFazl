@@ -1,0 +1,17 @@
+{
+  "name": "kingfazl-platform-api",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "db:local": "wrangler d1 migrations apply kingfazl-db --local",
+    "db:remote": "wrangler d1 migrations apply kingfazl-db --remote"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "latest",
+    "typescript": "^5.8.3",
+    "wrangler": "^4.33.1"
+  }
+}
