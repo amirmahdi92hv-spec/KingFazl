@@ -162,6 +162,16 @@ async function handle(request: Request, env: Env): Promise<Response> {
   }
 
 
+
+  if (path === "/api/ai/usage" && request.method === "GET") {
+    const day = new Date().toISOString().slice(0,10);
+    const usage = await env.DB.prepare("SELECT request_count,input_chars,output_chars FROM ai_usage WHERE user_id=? AND usage_day=?").bind(user.id,day).first();
+    const settings = await env.DB.prepare("SELECT value_json FROM app_settings WHERE key='ai'").first<{value_json:string}>();
+    let limit = 5;
+    try { const cfg = JSON.parse(settings?.value_json || "{}"); if (Number.isInteger(cfg.daily_limit)) limit = Math.max(1,Math.min(20,cfg.daily_limit)); } catch {}
+    return json({day,limit,usage:usage || {request_count:0,input_chars:0,output_chars:0}});
+  }
+
   if (path === "/api/ai/sessions" && request.method === "GET") {
     const r = await env.DB.prepare("SELECT id,project_id,title,created_at,updated_at FROM ai_sessions WHERE user_id=? ORDER BY updated_at DESC LIMIT 30").bind(user.id).all();
     return json({ sessions: r.results });
@@ -175,6 +185,13 @@ async function handle(request: Request, env: Env): Promise<Response> {
       const owned = await env.DB.prepare("SELECT id FROM projects WHERE id=? AND user_id=?").bind(projectId,user.id).first();
       if (!owned) return err("پروژه متعلق به این حساب نیست.",404);
     }
+    const day = new Date().toISOString().slice(0,10);
+    const aiSettings = await env.DB.prepare("SELECT value_json FROM app_settings WHERE key='ai'").first<{value_json:string}>();
+    let dailyLimit = 5;
+    try { const cfg = JSON.parse(aiSettings?.value_json || "{}"); if (Number.isInteger(cfg.daily_limit)) dailyLimit = Math.max(1,Math.min(20,cfg.daily_limit)); } catch {}
+    const usage = await env.DB.prepare("SELECT request_count FROM ai_usage WHERE user_id=? AND usage_day=?").bind(user.id,day).first<{request_count:number}>();
+    if ((usage?.request_count || 0) >= dailyLimit) return err("به سقف روزانه استفاده از مغز هوشمند رسیدی. فردا دوباره امتحان کن.",429);
+    await env.DB.prepare("INSERT INTO ai_usage(user_id,usage_day,request_count,input_chars) VALUES (?,?,1,?) ON CONFLICT(user_id,usage_day) DO UPDATE SET request_count=request_count+1,input_chars=input_chars+excluded.input_chars,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')").bind(user.id,day,prompt.length).run();
     const model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
     const result = await env.AI.run(model, {
       messages: [
@@ -186,6 +203,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     }) as { response?: string };
     const answer = textField(result?.response, 12000);
     if (!answer) return err("موتور هوش مصنوعی پاسخ معتبری برنگرداند.",502);
+    await env.DB.prepare("UPDATE ai_usage SET output_chars=output_chars+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND usage_day=?").bind(answer.length,user.id,day).run();
     const sessionId = uuid();
     const title = prompt.slice(0, 80);
     await env.DB.batch([
