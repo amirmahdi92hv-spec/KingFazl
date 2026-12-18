@@ -191,9 +191,16 @@ async function handle(request: Request, env: Env): Promise<Response> {
     if ((count?.total ?? 0) >= 3) return json({ error: "سقف سه پروژه فعال پر شده است." }, 409);
 
     const id = crypto.randomUUID();
-    await env.DB.prepare(
-      "INSERT INTO projects (id, user_id, title, project_type, tier, status) VALUES (?, ?, ?, ?, ?, 'draft')",
-    ).bind(id, user.id, title, projectType, tier).run();
+    try {
+      await env.DB.prepare(
+        "INSERT INTO projects (id, user_id, title, project_type, tier, status) VALUES (?, ?, ?, ?, ?, 'draft')",
+      ).bind(id, user.id, title, projectType, tier).run();
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("project_limit_reached")) {
+        return json({ error: "سقف سه پروژه فعال پر شده است." }, 409);
+      }
+      throw error;
+    }
 
     return json({ ok: true, project: { id, title, project_type: projectType, tier, status: "draft" } }, 201);
   }
