@@ -118,7 +118,7 @@ async function decryptBotToken(cipher: string, iv: string, env: Env): Promise<st
   return new TextDecoder().decode(raw);
 }
 async function telegramBotWebhook(request: Request, env: Env, id: string): Promise<Response> {
-  const bot = await env.DB.prepare("SELECT id,description,token_cipher,token_iv,webhook_secret,expires_at,status,last_update_id FROM user_bots WHERE id=?").bind(id).first<any>();
+  const bot = await env.DB.prepare("SELECT id,description,token_cipher,token_iv,webhook_secret,expires_at,status,last_update_id,message_count,last_message_at FROM user_bots WHERE id=?").bind(id).first<any>();
   if (!bot || bot.status !== "active") return err("Bot is inactive",410);
   if (new Date(bot.expires_at).getTime() <= Date.now()) return err("Bot trial expired",410);
   if ((request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "") !== bot.webhook_secret) return err("Unauthorized",401);
@@ -130,6 +130,8 @@ async function telegramBotWebhook(request: Request, env: Env, id: string): Promi
   const message = update?.message as {chat?:{id?:number};text?:string;from?:{is_bot?:boolean}}|undefined;
   const chatId = message?.chat?.id, incoming = textField(message?.text,2000);
   if (!chatId || !incoming || message?.from?.is_bot) return json({ok:true});
+  const budget = await env.DB.prepare("UPDATE user_bots SET message_count=message_count+1,last_message_at=unixepoch() WHERE id=? AND status='active' AND message_count<100 AND last_message_at<=unixepoch()-2").bind(id).run();
+  if (!budget.meta.changes) return json({ok:true});
   const token = await decryptBotToken(bot.token_cipher,bot.token_iv,env);
   let reply = "پیامت دریافت شد؛ لطفاً کمی بعد دوباره تلاش کن.";
   if (env.AI) {
