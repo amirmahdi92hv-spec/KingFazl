@@ -160,6 +160,9 @@ async function createUserBot(request: Request, env: Env, user: User): Promise<Re
   const check = await fetch("https://api.telegram.org/bot"+token+"/getMe");
   const identity = await check.json().catch(()=>null) as any;
   if (!check.ok || !identity?.ok || !identity?.result?.is_bot) return err("توکن رد شد؛ توکن صحیح BotFather را بررسی کن.",422);
+  const webhookInfoResponse = await fetch("https://api.telegram.org/bot"+token+"/getWebhookInfo");
+  const webhookInfo = await webhookInfoResponse.json().catch(()=>null) as any;
+  if (webhookInfo?.ok && webhookInfo?.result?.url) return err("این ربات از قبل به یک Webhook متصل است؛ برای جلوگیری از قطع سرویس قبلی، یک ربات تازه از BotFather بساز.",409);
   const id = uuid(), secret = toB64(crypto.getRandomValues(new Uint8Array(24))).replace(/[^A-Za-z0-9_-]/g,"").slice(0,32);
   const encrypted = await encryptBotToken(token,env);
   const expiresAt = new Date(Date.now()+72*60*60*1000).toISOString();
