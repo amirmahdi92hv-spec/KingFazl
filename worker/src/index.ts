@@ -710,6 +710,13 @@ export default {
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil((async () => {
+      const expiredBots = await env.DB.prepare("SELECT id,token_cipher,token_iv FROM user_bots WHERE status='active' AND expires_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now') LIMIT 50").all<any>();
+      for (const bot of expiredBots.results || []) {
+        try {
+          const token = await decryptBotToken(bot.token_cipher,bot.token_iv,env);
+          await fetch("https://api.telegram.org/bot"+token+"/deleteWebhook",{method:"POST"});
+        } catch {}
+      }
       await env.DB.batch([
         env.DB.prepare("DELETE FROM project_artifacts WHERE expires_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now')"),
         env.DB.prepare("UPDATE projects SET status='draft',source_ref=NULL,preview_url=NULL,preview_expires_at=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status='preview' AND preview_expires_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now')"),
