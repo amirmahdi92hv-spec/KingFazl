@@ -256,6 +256,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const projectId = projectMatch[1];
     const project = await env.DB.prepare("SELECT id,title,project_type,tier,brief,status FROM projects WHERE id=? AND user_id=?").bind(projectId,user.id).first<{id:string;title:string;project_type:string;tier:string;brief:string|null;status:string}>();
     if (!project) return err("پروژه پیدا نشد.",404);
+    if (project.status === "archived") return err("پروژه بایگانی شده است.",409);
     if (!env.AI) return err("موتور هوش مصنوعی متصل نیست.",503);
     const day = new Date().toISOString().slice(0,10);
     const aiSettings = await env.DB.prepare("SELECT value_json FROM app_settings WHERE key='ai'").first<{value_json:string}>();
