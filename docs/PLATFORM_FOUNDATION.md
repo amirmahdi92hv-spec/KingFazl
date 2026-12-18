@@ -4,7 +4,8 @@ This branch is a safe foundation layer for the KingFazl product platform. It del
 
 ## Current scope
 
-- Cloudflare D1-compatible SQLite schema in `migrations/0001_init.sql`.
+- Cloudflare D1-compatible SQLite schema in `migrations/0001_init.sql` plus database-enforced project quota triggers in `migrations/0002_project_limit.sql`.
+- An isolated Cloudflare Worker API in `worker/` with Telegram Mini App `initData` verification, account bootstrap, and basic project list/create endpoints.
 - Core entities: users, projects, wallet ledger, top-up requests, orders, notifications, audit log, settings, and build jobs.
 - Telegram numeric user ID is stored as text to avoid integer-width assumptions.
 - Wallet values are integer Toman; never use floating point for money.
@@ -43,8 +44,8 @@ This branch is a safe foundation layer for the KingFazl product platform. It del
 
 ## Before production
 
-- Add authentication middleware and Telegram `initData` verification.
-- Add schema migration tests against local D1.
+- Complete API authorization tests and a security review for the Worker authentication and project endpoints.
+- Run both migrations against local D1 and add automated integration tests against the actual Worker runtime.
 - Add rate limits, CSRF/origin protections where applicable, audit coverage, and admin authorization.
 - Add backup/restore drills and an explicit retention policy.
 - Configure deployment bindings and secrets in Cloudflare; do not commit credentials.
@@ -52,11 +53,11 @@ This branch is a safe foundation layer for the KingFazl product platform. It del
 
 ## Apply the migration
 
-After a Worker project and `wrangler.jsonc` are configured with a D1 binding named `DB`, apply migrations locally first, then remotely:
+After `worker/wrangler.jsonc` is configured with the real D1 database ID and a D1 binding named `DB`, apply migrations locally first, then remotely:
 
 ```bash
 npx wrangler d1 migrations apply kingfazl-db --local
 npx wrangler d1 migrations apply kingfazl-db --remote
 ```
 
-Do not run the remote migration until the Worker binding and environment are confirmed.
+Do not run the remote migration until the Worker binding and environment are confirmed. The Worker still requires the `BOT_TOKEN` secret and the exact `FRONTEND_ORIGIN` variable before the Telegram Mini App can authenticate from the deployed frontend.
