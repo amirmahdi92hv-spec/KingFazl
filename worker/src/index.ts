@@ -5,6 +5,8 @@ interface Env {
   BOT_TOKEN: string;
   ADMIN_TELEGRAM_ID: string;
   FRONTEND_ORIGIN?: string;
+  WEB_APP_URL?: string;
+  TELEGRAM_WEBHOOK_SECRET?: string;
 }
 
 type TelegramUser = { id: number; first_name?: string; last_name?: string; username?: string };
@@ -91,8 +93,39 @@ async function bodyJson(request: Request): Promise<Record<string, unknown> | nul
 const textField = (v: unknown, max: number) => typeof v === "string" ? v.trim().slice(0, max) : "";
 const intField = (v: unknown, min: number, max: number) => Number.isSafeInteger(v) && Number(v) >= min && Number(v) <= max ? Number(v) : null;
 
+
+async function telegramWebhook(request: Request, env: Env): Promise<Response> {
+  const supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+  if (!env.TELEGRAM_WEBHOOK_SECRET || supplied !== env.TELEGRAM_WEBHOOK_SECRET) return err("Unauthorized", 401);
+  const update = await bodyJson(request);
+  const message = update?.message as { chat?: { id?: number }; text?: string; from?: { first_name?: string } } | undefined;
+  const chatId = message?.chat?.id;
+  if (!chatId || !env.BOT_TOKEN || !env.WEB_APP_URL) return json({ ok: true });
+  const raw = (message?.text || "").trim();
+  const command = raw.split(/\\s+/)[0].split("@")[0].toLowerCase();
+  let text = "برای مدیریت پروژه‌ها، کیف پول و پشتیبانی از دکمه ورود به KingFazl استفاده کن.";
+  if (command === "/start" || command === "/help") {
+    text = "به کارخانه ایده KingFazl خوش آمدی. از اینجا می‌توانی وب‌سایت، فروشگاه، ربات، اپلیکیشن و ابزار هوشمندت را مدیریت کنی.";
+  }
+  const payload = {
+    chat_id: chatId,
+    text,
+    reply_markup: {
+      inline_keyboard: [[{ text: "ورود به KingFazl", web_app: { url: env.WEB_APP_URL } }]],
+    },
+  };
+  const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/sendMessage", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) return err("Telegram delivery failed", 502);
+  return json({ ok: true });
+}
+
 async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url), path = url.pathname;
+  if (request.method === "POST" && path === "/telegram/webhook") return telegramWebhook(request, env);
   if (request.method === "OPTIONS") {
     const h = corsHeaders(request, env);
     return request.headers.get("Origin") && !h.has("Access-Control-Allow-Origin") ? err("مبدأ درخواست مجاز نیست.", 403) : new Response(null, { status: 204, headers: h });
