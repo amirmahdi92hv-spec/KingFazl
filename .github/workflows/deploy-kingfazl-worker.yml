@@ -7,6 +7,12 @@ on:
     paths:
       - "worker/**"
       - "migrations/**"
+      - "app/**"
+      - "lib/**"
+      - "package.json"
+      - "package-lock.json"
+      - "next.config.ts"
+      - "tsconfig.json"
       - ".github/workflows/deploy-kingfazl-worker.yml"
   workflow_dispatch:
 
@@ -30,6 +36,10 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: worker/package.json
+
+      - name: Build frontend
+        working-directory: .
+        run: npm install && npm run build
 
       - name: Install dependencies
         run: npm install
