@@ -448,6 +448,38 @@ async function handle(request: Request, env: Env): Promise<Response> {
       const r=await env.DB.prepare("SELECT p.id,p.title,p.project_type,p.tier,p.status,p.created_at,u.display_name,u.telegram_user_id FROM projects p JOIN users u ON u.id=p.user_id ORDER BY p.created_at DESC LIMIT 100").all();
       return json({projects:r.results});
     }
+
+    if(path==="/api/admin/support" && request.method==="GET"){
+      const r=await env.DB.prepare("SELECT t.id,t.subject,t.status,t.priority,t.created_at,t.updated_at,u.id AS user_id,u.display_name,u.telegram_user_id,(SELECT body FROM support_messages m WHERE m.ticket_id=t.id ORDER BY m.created_at DESC LIMIT 1) AS last_message FROM support_tickets t JOIN users u ON u.id=t.user_id ORDER BY t.updated_at DESC LIMIT 100").all();
+      return json({tickets:r.results});
+    }
+    const adminTicket=path.match(/^\/api\/admin\/support\/([a-f0-9-]+)$/i);
+    if(adminTicket && request.method==="POST"){
+      const b=await bodyJson(request); if(!b) return err("درخواست نامعتبر است.");
+      const message=textField(b.message,4000), status=textField(b.status,30);
+      if(message.length<2 || !["waiting_user","closed","waiting_support"].includes(status)) return err("متن یا وضعیت درخواست معتبر نیست.");
+      const ticket=await env.DB.prepare("SELECT id,user_id FROM support_tickets WHERE id=?").bind(adminTicket[1]).first<{id:string;user_id:string}>();
+      if(!ticket) return err("درخواست پشتیبانی پیدا نشد.",404);
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO support_messages(id,ticket_id,sender_user_id,body) VALUES (?,?,?,?)").bind(uuid(),ticket.id,user.id,message),
+        env.DB.prepare("UPDATE support_tickets SET status=?,assigned_to=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").bind(status,user.id,ticket.id),
+        env.DB.prepare("INSERT INTO notifications(id,user_id,title,body,kind) VALUES (?,?,?,?,?)").bind(uuid(),ticket.user_id,"پاسخ پشتیبانی",message.slice(0,300),"support")
+      ]);
+      await audit(env,user.id,"support.replied","ticket",ticket.id,{status});
+      return json({ok:true});
+    }
+    const userStatus=path.match(/^\/api\/admin\/users\/([^/]+)\/status$/);
+    if(userStatus && request.method==="POST"){
+      const b=await bodyJson(request); if(!b) return err("درخواست نامعتبر است.");
+      const status=textField(b.status,20);
+      if(!["active","suspended"].includes(status) || userStatus[1]===user.id) return err("تغییر وضعیت مجاز نیست.");
+      const target=await env.DB.prepare("SELECT id,role FROM users WHERE id=?").bind(userStatus[1]).first<{id:string;role:string}>();
+      if(!target || target.role==="admin") return err("حساب کاربری پیدا نشد یا قابل تغییر نیست.",404);
+      await env.DB.prepare("UPDATE users SET status=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").bind(status,target.id).run();
+      await audit(env,user.id,"user."+status,"user",target.id);
+      return json({ok:true});
+    }
+
     if(path==="/api/admin/audit" && request.method==="GET"){
       const r=await env.DB.prepare("SELECT a.id,a.action,a.entity_type,a.entity_id,a.metadata_json,a.created_at,u.display_name FROM audit_logs a LEFT JOIN users u ON u.id=a.actor_user_id ORDER BY a.created_at DESC LIMIT 100").all();
       return json({events:r.results});
