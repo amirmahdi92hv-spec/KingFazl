@@ -10,6 +10,10 @@ on:
       - ".github/workflows/deploy-kingfazl-worker.yml"
   workflow_dispatch:
 
+concurrency:
+  group: deploy-kingfazl-worker-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
