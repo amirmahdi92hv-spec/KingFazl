@@ -1,107 +1,133 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { Bell, CheckCircle2, History, LayoutDashboard, MessageSquare, Search, Send, Settings2, ShieldCheck, Trash2, Users } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Activity, Bot, Boxes, CircleHelp, CreditCard, FolderKanban, Gauge, LayoutDashboard, LogOut, Plus, Shield, Wallet, Bell, Settings, ArrowUpLeft, RefreshCw, CheckCircle2, Clock3, AlertCircle } from "lucide-react";
 
-type Log = { id: number; recipient: string; preview: string; status: "آماده ارسال" | "پیش‌نویس"; time: string };
+declare global {
+  interface Window { Telegram?: { WebApp?: { initData: string; ready: () => void; expand: () => void; close: () => void; colorScheme?: string } } }
+}
+
+const API = process.env.NEXT_PUBLIC_KF_API_URL || "";
+type User = { id:string; display_name:string; telegram_user_id:string; telegram_username:string|null; role:string; status:string };
+type Project = { id:string; title:string; project_type:string; tier:string; status:string; preview_url?:string|null; created_at:string };
+type Tab = "overview"|"projects"|"studio"|"wallet"|"support"|"notifications"|"admin";
+const nav: {id:Tab;label:string;icon:typeof LayoutDashboard}[] = [
+  {id:"overview",label:"نمای کلی",icon:LayoutDashboard},
+  {id:"projects",label:"پروژه‌ها",icon:FolderKanban},
+  {id:"studio",label:"کارگاه ساخت",icon:Bot},
+  {id:"wallet",label:"کیف پول",icon:Wallet},
+  {id:"support",label:"پشتیبانی",icon:CircleHelp},
+  {id:"notifications",label:"اعلان‌ها",icon:Bell},
+];
 
 export default function Home() {
-  const [recipient, setRecipient] = useState("");
-  const [message, setMessage] = useState("");
-  const [notice, setNotice] = useState("");
-  const [query, setQuery] = useState("");
-  const [logs, setLogs] = useState<Log[]>([]);
-  const [tab, setTab] = useState("داشبورد");
-  const [displayName, setDisplayName] = useState("");
-  const [nameDraft, setNameDraft] = useState("");
-  const [entered, setEntered] = useState(false);
-  const [contactName, setContactName] = useState("");
-  const [contactUsername, setContactUsername] = useState("");
-  const [contacts, setContacts] = useState<{name:string; username:string}[]>([]);
-  const [settingsName, setSettingsName] = useState("");
-  useEffect(() => { const saved = window.localStorage.getItem("kingfazl_display_name"); if (saved) { setDisplayName(saved); setNameDraft(saved); setSettingsName(saved); setEntered(true); } }, []);
-  function enterWorkspace(event: React.FormEvent<HTMLFormElement>) { event.preventDefault(); const name = nameDraft.trim().slice(0, 40); if (!name) return; window.localStorage.setItem("kingfazl_display_name", name); setDisplayName(name); setSettingsName(name); setEntered(true); }
+  const [initData,setInitData]=useState("");
+  const [auth,setAuth]=useState<"loading"|"missing"|"ready"|"error">("loading");
+  const [error,setError]=useState("");
+  const [user,setUser]=useState<User|null>(null);
+  const [tab,setTab]=useState<Tab>("overview");
+  const [projects,setProjects]=useState<Project[]>([]);
+  const [wallet,setWallet]=useState<any>(null);
+  const [topups,setTopups]=useState<any[]>([]);
+  const [notifications,setNotifications]=useState<any[]>([]);
+  const [support,setSupport]=useState<any[]>([]);
+  const [adminData,setAdminData]=useState<any>(null);
+  const [title,setTitle]=useState("");
+  const [projectType,setProjectType]=useState("website");
+  const [tier,setTier]=useState("KF1");
+  const [amount,setAmount]=useState("100000");
+  const [ticketSubject,setTicketSubject]=useState("");
+  const [ticketMessage,setTicketMessage]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
 
-  const visibleLogs = useMemo(() => logs.filter(x => (x.recipient + x.preview).includes(query)), [logs, query]);
-  const nav = [
-    { label: "داشبورد", icon: LayoutDashboard },
-    { label: "ارسال پیام", icon: Send },
-    { label: "گزارش‌ها", icon: History },
-    { label: "مخاطب جدید", icon: Users },
-    { label: "تنظیمات", icon: Settings2 }
-  ];
+  const request=useCallback(async (path:string, options:RequestInit={})=>{
+    if(!initData) throw new Error("ورود تلگرام در دسترس نیست.");
+    const response=await fetch(API+path,{...options,headers:{"content-type":"application/json","X-Telegram-Init-Data":initData,...(options.headers||{})}});
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok) throw new Error(data.error||"درخواست انجام نشد.");
+    return data;
+  },[initData]);
 
-  function prepareMessage() {
-    const username = recipient.trim().replace(/^@/, "");
-    if (!/^[A-Za-z0-9_]{5,32}$/.test(username)) {
-      setNotice("نام کاربری معتبر تلگرام را وارد کن؛ مثل username یا @username.");
-      return;
+  const loadCore=useCallback(async()=>{
+    const [me,p,w,t,n,s]=await Promise.all([
+      request("/api/me"),request("/api/projects"),request("/api/wallet"),request("/api/topups"),request("/api/notifications"),request("/api/support")
+    ]);
+    setUser(me.user);setProjects(p.projects||[]);setWallet(w);setTopups(t.requests||[]);setNotifications(n.notifications||[]);setSupport(s.tickets||[]);
+  },[request]);
+
+  useEffect(()=>{
+    let cancelled=false;
+    const connect=async()=>{
+      const webApp=window.Telegram?.WebApp;
+      if(!webApp?.initData){if(!cancelled)setAuth("missing");return;}
+      webApp.ready();webApp.expand();
+      if(cancelled)return;
+      setInitData(webApp.initData);
+      try{
+        const response=await fetch(API+"/api/auth/telegram",{method:"POST",headers:{"content-type":"application/json","X-Telegram-Init-Data":webApp.initData},body:"{}"});
+        const data=await response.json();
+        if(!response.ok)throw new Error(data.error||"ورود انجام نشد.");
+        if(cancelled)return;
+        setUser(data.user);setAuth("ready");
+      }catch(e){if(!cancelled){setError(e instanceof Error?e.message:"خطای اتصال");setAuth("error");}}
+    };
+    const timer=window.setTimeout(connect,250);
+    return()=>{cancelled=true;window.clearTimeout(timer);};
+  },[]);
+
+  useEffect(()=>{if(auth==="ready"&&initData){loadCore().catch(e=>setError(e instanceof Error?e.message:"خطا در دریافت اطلاعات"));}},[auth,initData,loadCore]);
+
+  useEffect(()=>{
+    if(tab==="admin"&&user?.role==="admin"){
+      request("/api/admin/overview").then(setAdminData).catch(e=>setNotice(e instanceof Error?e.message:"خطا"));
     }
-    if (!message.trim()) {
-      setNotice("متن پیام را وارد کن.");
-      return;
-    }
-    const url = "https://t.me/" + username + "?text=" + encodeURIComponent(message.trim());
-    window.open(url, "_blank", "noopener,noreferrer");
-    setLogs(old => [{ id: Date.now(), recipient: "@" + username, preview: message.trim().slice(0, 72), status: "آماده ارسال", time: new Date().toLocaleString("fa-IR") }, ...old]);
-    setNotice("گفت‌وگوی تلگرام باز شد؛ پیام را آنجا بررسی و خودت ارسال کن.");
-  }
+  },[tab,user,request]);
 
-  function saveDraft() {
-    if (!recipient.trim() || !message.trim()) { setNotice("نام کاربری و متن پیام را وارد کن."); return; }
-    setLogs(old => [{ id: Date.now(), recipient: recipient.trim(), preview: message.trim().slice(0, 72), status: "پیش‌نویس", time: new Date().toLocaleString("fa-IR") }, ...old]);
-    setNotice("پیش‌نویس فقط در همین نشست مرورگر ثبت شد.");
-  }
+  const refresh=async()=>{setBusy(true);setNotice("");try{await loadCore();setNotice("اطلاعات به‌روز شد.");}catch(e){setNotice(e instanceof Error?e.message:"خطا");}finally{setBusy(false);}};
+  async function createProject(e:React.FormEvent){e.preventDefault();setBusy(true);setNotice("");try{await request("/api/projects",{method:"POST",body:JSON.stringify({title,project_type:projectType,tier})});setTitle("");await loadCore();setNotice("پروژه ساخته شد.");setTab("projects");}catch(x){setNotice(x instanceof Error?x.message:"خطا");}finally{setBusy(false);}}
+  async function createTopup(e:React.FormEvent){e.preventDefault();setBusy(true);setNotice("");try{await request("/api/topups",{method:"POST",body:JSON.stringify({amount_toman:Number(amount)})});await loadCore();setNotice("درخواست شارژ برای بررسی مدیر ثبت شد.");}catch(x){setNotice(x instanceof Error?x.message:"خطا");}finally{setBusy(false);}}
+  async function createTicket(e:React.FormEvent){e.preventDefault();setBusy(true);setNotice("");try{await request("/api/support",{method:"POST",body:JSON.stringify({subject:ticketSubject,message:ticketMessage})});setTicketSubject("");setTicketMessage("");await loadCore();setNotice("درخواست پشتیبانی ثبت شد.");}catch(x){setNotice(x instanceof Error?x.message:"خطا");}finally{setBusy(false);}}
+  async function markRead(id:string){try{await request("/api/notifications/"+id+"/read",{method:"POST",body:"{}"});await loadCore();}catch(x){setNotice(x instanceof Error?x.message:"خطا");}}
+  async function payOrder(id:string){setBusy(true);try{await request("/api/orders/"+id+"/pay",{method:"POST",body:"{}"});await loadCore();setNotice("پرداخت از کیف پول انجام شد.");}catch(x){setNotice(x instanceof Error?x.message:"خطا");}finally{setBusy(false);}}
 
-  if (!entered) return <main className="name-entry-shell"><form className="name-entry-card" onSubmit={enterWorkspace}><div className="sender-logo">KF</div><div className="sender-kicker">KINGFAZL COMMUNICATIONS</div><h1>ورود به فضای کاری</h1><p>برای ورود کاربران عادی فقط نام نمایشی لازم است.</p><label htmlFor="display-name">نام شما</label><input id="display-name" value={nameDraft} onChange={e=>setNameDraft(e.target.value)} maxLength={40} placeholder="نام خود را وارد کنید" autoComplete="name" required/><button className="primary-btn" type="submit">ورود به پنل</button><a className="admin-entry-link" href="/login">ورود مدیر سیستم</a><div className="entry-note">اطلاعات ورود تلگرام از کاربران عادی دریافت نمی‌شود.</div></form></main>;
-  return <main className="shell">
-    <aside className="sidebar">
-      <div className="brand"><div className="brand-mark">K</div><div><b>KingFazl</b><small>COMMUNICATION CENTER</small></div></div>
-      <div className="workspace"><span className="online-dot"/> فضای کاری شخصی</div>
-      <div className="nav-caption">فضای مدیریت</div>\n      <a className="nav-item" href="/brain"><MessageSquare size={18}/> مغز هوشمند KingFazl</a>
-      {nav.map(item => <button key={item.label} className={tab === item.label ? "nav-item active" : "nav-item"} onClick={() => setTab(item.label)}><item.icon size={18}/>{item.label}</button>)}
-      <div className="side-bottom"><div className="secure"><ShieldCheck size={18}/><div><b>ارسال با تأیید شما</b><small>هیچ رمز یا کد ورود تلگرام ذخیره نمی‌شود</small></div></div><div className="profile"><div className="avatar">KF</div><div><b>{displayName || "کاربر"}</b><small>حساب کاربری</small></div></div></div>
+  const unread=useMemo(()=>notifications.filter(x=>!x.read_at).length,[notifications]);
+  const balance=wallet?.wallet?.balance_toman??0;
+  const money=(n:number)=>new Intl.NumberFormat("fa-IR").format(n||0)+" تومان";
+  const date=(v:string)=>v?new Date(v).toLocaleDateString("fa-IR"):"—";
+
+  if(auth==="loading")return <main className="kf-gate"><div className="kf-mark">KF</div><div className="kf-spinner"/><h1>در حال اتصال به KingFazl</h1><p>در حال بررسی نشست امن تلگرام…</p></main>;
+  if(auth==="missing"||auth==="error")return <main className="kf-gate"><div className="kf-mark">KF</div><h1>{auth==="missing"?"ورود از تلگرام لازم است":"اتصال برقرار نشد"}</h1><p>{auth==="missing"?"این پنل باید از طریق دکمه Mini App ربات KingFazl باز شود.":"ارتباط با سرویس برقرار نشد."}</p>{error&&<div className="kf-alert">{error}</div>}<button className="kf-btn" onClick={()=>window.location.reload()}><RefreshCw size={16}/> تلاش دوباره</button></main>;
+
+  const active=nav.find(x=>x.id===tab);
+  return <main className="kf-app" dir="rtl">
+    <aside className="kf-sidebar">
+      <div className="kf-brand"><div className="kf-mark">KF</div><div><b>KingFazl</b><small>IDEA FACTORY</small></div></div>
+      <div className="kf-workspace"><span className="kf-pulse"/> هسته مرکزی فعال</div>
+      <div className="kf-nav-label">فضای کاری</div>
+      {nav.map(item=><button key={item.id} className={"kf-nav "+(tab===item.id?"active":"")} onClick={()=>{setTab(item.id);setNotice("");}}><item.icon size={18}/><span>{item.label}</span>{item.id==="notifications"&&unread>0?<i>{unread}</i>:null}</button>)}
+      {user?.role==="admin"&&<><div className="kf-nav-label">مدیریت سیستم</div><button className={"kf-nav "+(tab==="admin"?"active":"")} onClick={()=>setTab("admin")}><Shield size={18}/><span>پنل مدیریت</span></button></>}
+      <div className="kf-side-bottom"><div className="kf-security"><Shield size={17}/><div><b>اتصال امن تلگرام</b><small>شناسه تأییدشده سمت سرور</small></div></div><div className="kf-profile"><div className="kf-avatar">KF</div><div><b>{user?.display_name||"کاربر"}</b><small>{user?.role==="admin"?"مدیر سیستم":"حساب کاربری"}</small></div></div></div>
     </aside>
-    <section className="main">
-      <header className="topbar"><div><div className="crumb">فضای کاری <span>/</span> {tab}</div><h1>مرکز ارتباطات</h1></div><div className="top-actions"><button className="logout-btn" onClick={()=>{window.localStorage.removeItem("kingfazl_display_name");setEntered(false);setDisplayName("");setNameDraft("");}}>خروج</button><span className="date">{new Date().toLocaleDateString("fa-IR",{dateStyle:"long"})}</span><button className="icon-btn" aria-label="اعلان‌ها"><Bell size={18}/></button><div className="avatar">KF</div></div></header>
-      <div className="content">
-        {tab === "داشبورد" && <>
-        <div className="welcome"><div><h2>سلام، {displayName} 👋</h2><p>پیام را آماده کن و برای ارسال نهایی داخل تلگرام بازش کن.</p><div className="sender-identity"><span className="sender-mini-logo">KF</span><span>ارسال‌کننده: <b>KingFazlSender1</b></span></div></div><div className="live-pill"><span className="online-dot"/> آماده‌سازی پیام</div></div>
-        <div className="stats">
-          <div className="stat"><div className="stat-icon purple"><MessageSquare size={19}/></div><div><small>پیام‌های آماده‌شده</small><strong>{logs.length.toLocaleString("fa-IR")}</strong></div></div>
-          <div className="stat"><div className="stat-icon green"><CheckCircle2 size={19}/></div><div><small>ارسال‌های تأییدشده</small><strong>۰</strong></div></div>
-          <div className="stat"><div className="stat-icon amber"><ShieldCheck size={19}/></div><div><small>روش ارسال</small><strong>دستی</strong></div></div>
-        </div>
-        <div className="columns">
-          <section className="panel compose">
-            <div className="panel-head"><div><h3>آماده‌سازی پیام</h3><p>ارسال نهایی فقط با تأیید مستقیم شما در تلگرام انجام می‌شود.</p></div><span className="tag"><ShieldCheck size={14}/> KingFazlSender1</span></div>
-            <label>نام کاربری گیرنده</label>
-            <input value={recipient} onChange={e=>setRecipient(e.target.value)} placeholder="مثلاً @username" autoComplete="off"/>
-            <div className="field-note">برای باز کردن گفت‌وگو، نام کاربری عمومی تلگرام لازم است؛ شماره یا شناسه عددی به‌تنهایی لینک مستقیم نمی‌سازد.</div>
-            <div className="label-row"><label>متن پیام</label><span>{message.length.toLocaleString("fa-IR")} / ۴۰۹۶</span></div>
-            <textarea value={message} maxLength={4096} onChange={e=>setMessage(e.target.value)} placeholder="متن پیام خود را اینجا بنویس..." rows={7}/>
-            {notice && <div className={notice.includes("باز شد") || notice.includes("ثبت شد") ? "notice success" : "notice"}>{notice}</div>}
-            <div className="form-actions"><button className="secondary-btn" onClick={saveDraft}>ذخیره پیش‌نویس</button><button className="primary-btn" onClick={prepareMessage}><Send size={17}/> بازکردن تلگرام و بررسی پیام</button></div>
-            <div className="field-note">این پنل پیام را خودکار ارسال نمی‌کند، به حساب تلگرام وارد نمی‌شود و کد ورود یا نشست حساب را دریافت نمی‌کند.</div>
-          </section>
-          <section className="panel side-panel">
-            <div className="panel-head"><div><h3>وضعیت سرویس</h3><p>روش امن ارسال پیام</p></div><span className="status-dot"/></div>
-            <div className="service-row"><div className="service-icon"><ShieldCheck size={18}/></div><div><b>حساب شخصی تلگرام</b><small>بازکردن گفت‌وگو با لینک رسمی</small></div><span className="state done">فعال</span></div>
-            <div className="service-row"><div className="service-icon"><Users size={18}/></div><div><b>تأیید نهایی</b><small>ارسال توسط خود کاربر در تلگرام</small></div><span className="state done">دستی</span></div>
-            <div className="limit-card"><div className="limit-head"><b>حریم خصوصی</b><span>محافظت فعال</span></div><div className="progress"><i/></div><p>رمز عبور، کد ورود، شماره تلفن و نشست تلگرام در این پنل ذخیره نمی‌شوند.</p></div>
-            <div className="help"><ShieldCheck size={17}/><span>قبل از ارسال، گیرنده و متن پیام را داخل خود تلگرام بررسی کن.</span></div>
-          </section>
-        </div>
-        <section className="panel history-panel"><div className="panel-head"><div><h3>فعالیت‌های اخیر</h3><p>پیام‌های آماده‌شده در همین نشست؛ نه گزارش ارسال قطعی</p></div><div className="searchbox"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="جست‌وجو در فعالیت‌ها"/></div></div>
-          {visibleLogs.length ? <div className="log-list">{visibleLogs.map(log=><div className="log-row" key={log.id}><div className="log-icon"><MessageSquare size={17}/></div><div className="log-copy"><b>{log.recipient}</b><small>{log.preview}</small></div><span className={log.status==="آماده ارسال"?"state pending":"state draft"}>{log.status}</span><time>{log.time}</time><button className="delete-btn" onClick={()=>setLogs(old=>old.filter(x=>x.id!==log.id))} aria-label="حذف"><Trash2 size={16}/></button></div>)}</div> : <div className="empty"><div className="empty-icon"><History size={22}/></div><b>هنوز فعالیتی ثبت نشده</b><span>پیام‌های آماده‌شده اینجا نمایش داده می‌شوند.</span></div>}
-        </section>
-        <footer>KingFazl © {new Date().getFullYear()} <span>KingFazlSender1 · مدیریت ارتباطات</span></footer>
+    <section className="kf-main">
+      <header className="kf-topbar"><div><div className="kf-crumb">KingFazl <span>/</span> {active?.label||"پنل مدیریت"}</div><h1>{active?.label||"پنل مدیریت"}</h1></div><div className="kf-top-actions"><button className="kf-icon-btn" onClick={refresh} aria-label="به‌روزرسانی"><RefreshCw size={17}/></button><button className="kf-icon-btn" onClick={()=>setTab("notifications")} aria-label="اعلان‌ها"><Bell size={17}/>{unread>0&&<i/>}</button><div className="kf-avatar">{user?.display_name?.slice(0,1)||"K"}</div></div></header>
+      <div className="kf-content">
+        {notice&&<div className="kf-notice"><CheckCircle2 size={16}/>{notice}<button onClick={()=>setNotice("")}>×</button></div>}
+        {tab==="overview"&&<><section className="kf-welcome"><div><span className="kf-eyebrow">YOUR CREATIVE COMMAND CENTER</span><h2>سلام {user?.display_name||"کاربر"}، آماده ساختیم؟</h2><p>ایده‌ات را انتخاب کن؛ KingFazl زیرساخت تبدیل آن به محصول را مدیریت می‌کند.</p></div><div className="kf-orb"><span>KF</span></div></section>
+          <div className="kf-stats"><article><span><FolderKanban/></span><small>پروژه‌های فعال</small><b>{projects.length.toLocaleString("fa-IR")} / ۳</b></article><article><span><Wallet/></span><small>موجودی کیف پول</small><b>{money(balance)}</b></article><article><span><Bell/></span><small>اعلان خوانده‌نشده</small><b>{unread.toLocaleString("fa-IR")}</b></article></div>
+          <section className="kf-section-head"><div><h2>شروع سریع</h2><p>یک مسیر را انتخاب کن و وارد فضای مستقل آن شو.</p></div></section>
+          <div className="kf-quick-grid"><button onClick={()=>setTab("projects")}><FolderKanban/><b>ساخت پروژه جدید</b><small>وب‌سایت، فروشگاه، بات و اپ</small><ArrowUpLeft/></button><button onClick={()=>setTab("studio")}><Bot/><b>کارگاه هوشمند</b><small>تبدیل ایده به طرح اجرایی</small><ArrowUpLeft/></button><button onClick={()=>setTab("wallet")}><CreditCard/><b>کیف پول و پلن‌ها</b><small>شارژ و مدیریت سفارش‌ها</small><ArrowUpLeft/></button><button onClick={()=>setTab("support")}><CircleHelp/><b>پشتیبانی</b><small>ارتباط مستقیم با تیم KingFazl</small><ArrowUpLeft/></button></div>
+          <section className="kf-panel"><div className="kf-panel-head"><div><h3>آخرین پروژه‌ها</h3><p>پروژه‌های اخیر فضای کاری تو</p></div><button className="kf-link" onClick={()=>setTab("projects")}>همه پروژه‌ها ←</button></div>{projects.length?projects.slice(0,4).map(p=><div className="kf-list-row" key={p.id}><div className="kf-row-icon"><Boxes/></div><div className="kf-row-main"><b>{p.title}</b><small>{p.project_type} · {p.tier}</small></div><span className="kf-status">{p.status}</span><time>{date(p.created_at)}</time></div>):<div className="kf-empty">هنوز پروژه‌ای نساختی. اولین ایده‌ات را به KingFazl بسپار.</div>}</section>
         </>}
-        {tab === "ارسال پیام" && <section className="panel compose"><div className="panel-head"><div><h3>ارسال پیام</h3><p>ارسال نهایی با تأیید خودت در تلگرام است.</p></div></div><label>نام کاربری گیرنده</label><input value={recipient} onChange={e=>setRecipient(e.target.value)} placeholder="@username"/><label>متن پیام</label><textarea value={message} maxLength={4096} onChange={e=>setMessage(e.target.value)} rows={8} placeholder="متن پیام..."/>{notice && <div className="notice">{notice}</div>}<div className="form-actions"><button className="secondary-btn" onClick={saveDraft}>ذخیره پیش‌نویس</button><button className="primary-btn" onClick={prepareMessage}><Send size={17}/> بازکردن تلگرام</button></div></section>}
-        {tab === "گزارش‌ها" && <section className="panel history-panel"><div className="panel-head"><div><h3>گزارش فعالیت‌ها</h3><p>فعالیت‌های ثبت‌شده در نشست فعلی مرورگر</p></div><div className="searchbox"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="جست‌وجو"/></div></div><div className="stats"><div className="stat"><div><small>کل فعالیت‌ها</small><strong>{logs.length.toLocaleString("fa-IR")}</strong></div></div><div className="stat"><div><small>پیش‌نویس‌ها</small><strong>{logs.filter(x=>x.status==="پیش‌نویس").length.toLocaleString("fa-IR")}</strong></div></div><div className="stat"><div><small>آماده بررسی</small><strong>{logs.filter(x=>x.status==="آماده ارسال").length.toLocaleString("fa-IR")}</strong></div></div></div>{visibleLogs.length ? <div className="log-list">{visibleLogs.map(log=><div className="log-row" key={log.id}><div className="log-icon"><MessageSquare size={17}/></div><div className="log-copy"><b>{log.recipient}</b><small>{log.preview}</small></div><span className="state pending">{log.status}</span><time>{log.time}</time><button className="delete-btn" onClick={()=>setLogs(old=>old.filter(x=>x.id!==log.id))} aria-label="حذف"><Trash2 size={16}/></button></div>)}</div> : <div className="empty"><b>گزارشی ثبت نشده</b><span>فعالیت‌های بعدی اینجا نمایش داده می‌شوند.</span></div>}</section>}
-        {tab === "مخاطب جدید" && <section className="panel compose"><div className="panel-head"><div><h3>افزودن مخاطب</h3><p>مخاطب‌ها فقط در همین نشست مرورگر نگهداری می‌شوند.</p></div></div><label>نام مخاطب</label><input value={contactName} onChange={e=>setContactName(e.target.value)} placeholder="نام مخاطب"/><label>نام کاربری تلگرام</label><input value={contactUsername} onChange={e=>setContactUsername(e.target.value)} placeholder="@username"/><div className="form-actions"><button className="primary-btn" onClick={()=>{const u=contactUsername.trim().replace(/^@/,"");if(!contactName.trim() || !/^[A-Za-z0-9_]{5,32}$/.test(u)){setNotice("نام و نام کاربری معتبر تلگرام را وارد کن.");return;}setContacts(old=>[{name:contactName.trim(),username:"@"+u},...old]);setContactName("");setContactUsername("");setNotice("مخاطب اضافه شد.");}}>ذخیره مخاطب</button></div>{notice && <div className="notice">{notice}</div>}{contacts.map((c,i)=><div className="service-row" key={i}><div><b>{c.name}</b><small>{c.username}</small></div><button className="secondary-btn" onClick={()=>{setRecipient(c.username);setTab("ارسال پیام");}}>انتخاب برای پیام</button><button className="delete-btn" onClick={()=>setContacts(old=>old.filter((_,j)=>i!==j))} aria-label="حذف"><Trash2 size={16}/></button></div>)}</section>}
-        {tab === "تنظیمات" && <section className="panel compose"><div className="panel-head"><div><h3>تنظیمات حساب</h3><p>مدیریت نام نمایشی فضای کاری</p></div></div><label>نام نمایشی</label><input value={settingsName} onChange={e=>setSettingsName(e.target.value)} maxLength={40}/><div className="form-actions"><button className="primary-btn" onClick={()=>{const n=settingsName.trim();if(!n){setNotice("نام نمایشی نمی‌تواند خالی باشد.");return;}window.localStorage.setItem("kingfazl_display_name",n);setDisplayName(n);setNotice("تنظیمات ذخیره شد.");}}>ذخیره تنظیمات</button></div>{notice && <div className="notice">{notice}</div>}<div className="help"><ShieldCheck size={17}/><span>اطلاعات ورود و نشست تلگرام در این پنل ذخیره نمی‌شود.</span></div></section>}
+        {tab==="projects"&&<><section className="kf-section-head"><div><h2>پروژه‌های من</h2><p>حداکثر سه پروژه فعال برای هر حساب</p></div><span className="kf-counter">{projects.length} / ۳</span></section><div className="kf-two-col"><form className="kf-panel kf-form" onSubmit={createProject}><div className="kf-panel-head"><div><h3>پروژه تازه</h3><p>نوع پروژه و پلن اولیه را مشخص کن.</p></div><Plus/></div><label>نام پروژه</label><input value={title} onChange={e=>setTitle(e.target.value)} maxLength={80} placeholder="مثلاً فروشگاه آنلاین من" required/><label>نوع محصول</label><select value={projectType} onChange={e=>setProjectType(e.target.value)}><option value="website">وب‌سایت</option><option value="store">فروشگاه آنلاین</option><option value="telegram_bot">ربات تلگرام</option><option value="mini_app">تلگرام Mini App</option><option value="mobile_app">اپلیکیشن موبایل</option><option value="ai_agent">عامل هوش مصنوعی</option><option value="api">API و بک‌اند</option><option value="other">ایده دیگر</option></select><label>پلن شروع</label><select value={tier} onChange={e=>setTier(e.target.value)}><option>KF1</option><option>KF2</option><option>KF3</option></select><button className="kf-btn" disabled={busy||projects.length>=3}><Plus size={16}/> ایجاد پروژه</button></form><section className="kf-panel"><div className="kf-panel-head"><div><h3>فضای پروژه‌ها</h3><p>وضعیت فعلی پروژه‌های ثبت‌شده</p></div><FolderKanban/></div>{projects.length?projects.map(p=><div className="kf-project-card" key={p.id}><div className="kf-row-icon"><Boxes/></div><div><b>{p.title}</b><small>{p.project_type} · {p.tier} · {date(p.created_at)}</small></div><span className="kf-status">{p.status}</span></div>):<div className="kf-empty">پروژه‌ای ثبت نشده است.</div>}</section></div></>}
+        {tab==="studio"&&<><section className="kf-welcome"><div><span className="kf-eyebrow">AI BUILD WORKSPACE</span><h2>کارگاه ساخت KingFazl</h2><p>محیط طراحی و آماده‌سازی محصول؛ اجرای خودکار تا اتصال موتور و محیط ایزوله ساخت فعال نمی‌شود.</p></div><div className="kf-orb"><Bot/></div></section><div className="kf-stats"><article><span><Bot/></span><small>موتور هوش مصنوعی</small><b>در انتظار اتصال</b></article><article><span><Activity/></span><small>محیط اجرای ایزوله</small><b>در حال آماده‌سازی</b></article><article><span><Gauge/></span><small>صف ساخت</small><b>غیرفعال</b></article></div><section className="kf-panel kf-studio-note"><h3>از ایده تا محصول</h3><p>پروژه را در بخش «پروژه‌ها» ثبت کن. اتصال مدل‌های AI، صف ساخت، فضای ذخیره‌سازی R2 و محیط اجرای ایزوله در مراحل بعدی زیرساخت فعال می‌شوند. تا آن زمان هیچ کد تولیدشده‌ای روی API اصلی اجرا نمی‌شود.</p><button className="kf-btn" onClick={()=>setTab("projects")}>رفتن به پروژه‌ها <ArrowUpLeft size={16}/></button></section></>}
+        {tab==="wallet"&&<><section className="kf-wallet-hero"><div><span>موجودی قابل استفاده</span><strong>{money(balance)}</strong><small>مبالغ به تومان ثبت می‌شوند.</small></div><div className="kf-wallet-icon"><Wallet size={34}/></div></section><div className="kf-two-col"><form className="kf-panel kf-form" onSubmit={createTopup}><h3>درخواست شارژ کیف پول</h3><p>پس از ثبت درخواست، مدیر واریز بانکی را مستقل بررسی می‌کند.</p><label>مبلغ (تومان)</label><input type="number" min="10000" max="500000000" step="10000" value={amount} onChange={e=>setAmount(e.target.value)} required/><button className="kf-btn" disabled={busy}>ثبت درخواست شارژ</button><div className="kf-hint">رسید به‌تنهایی تأیید پرداخت محسوب نمی‌شود. فعلاً جزئیات کارت و بارگذاری رسید پس از راه‌اندازی فضای ذخیره‌سازی فعال می‌شود.</div></form><section className="kf-panel"><h3>درخواست‌های شارژ</h3>{topups.length?topups.map(t=><div className="kf-list-row" key={t.id}><div className="kf-row-icon"><CreditCard/></div><div className="kf-row-main"><b>{money(t.amount_toman)}</b><small>{date(t.submitted_at)}</small></div><span className="kf-status">{t.status}</span></div>):<div className="kf-empty">درخواستی ثبت نشده است.</div>}</section></div><section className="kf-panel"><h3>تراکنش‌های اخیر</h3>{(wallet?.transactions||[]).length?(wallet.transactions).map((t:any)=><div className="kf-list-row" key={t.id}><div className="kf-row-icon"><Activity/></div><div className="kf-row-main"><b>{t.kind}</b><small>{t.note||t.status}</small></div><strong className={t.amount_toman<0?"kf-negative":"kf-positive"}>{money(t.amount_toman)}</strong></div>):<div className="kf-empty">تراکنشی وجود ندارد.</div>}</section></>}
+        {tab==="support"&&<><section className="kf-section-head"><div><h2>مرکز پشتیبانی</h2><p>درخواستت را ثبت کن تا در پنل پشتیبانی پیگیری شود.</p></div></section><div className="kf-two-col"><form className="kf-panel kf-form" onSubmit={createTicket}><h3>درخواست جدید</h3><label>موضوع</label><input value={ticketSubject} onChange={e=>setTicketSubject(e.target.value)} maxLength={120} required placeholder="موضوع درخواست"/><label>شرح درخواست</label><textarea value={ticketMessage} onChange={e=>setTicketMessage(e.target.value)} maxLength={4000} rows={5} required placeholder="توضیحات…"/><button className="kf-btn" disabled={busy}>ثبت درخواست</button></form><section className="kf-panel"><h3>درخواست‌های من</h3>{support.length?support.map(t=><div className="kf-list-row" key={t.id}><div className="kf-row-icon"><CircleHelp/></div><div className="kf-row-main"><b>{t.subject}</b><small>{date(t.created_at)}</small></div><span className="kf-status">{t.status}</span></div>):<div className="kf-empty">درخواستی ثبت نشده است.</div>}</section></div></>}
+        {tab==="notifications"&&<section className="kf-panel"><div className="kf-panel-head"><div><h3>اعلان‌ها</h3><p>اطلاعیه‌ها و رویدادهای حساب</p></div><Bell/></div>{notifications.length?notifications.map(n=><div className="kf-list-row" key={n.id}><div className="kf-row-icon"><Bell/></div><div className="kf-row-main"><b>{n.title}</b><small>{n.body} · {date(n.created_at)}</small></div>{!n.read_at&&<button className="kf-small-btn" onClick={()=>markRead(n.id)}>خواندم</button>}</div>):<div className="kf-empty">اعلان تازه‌ای نداری.</div>}</section>}
+        {tab==="admin"&&user?.role==="admin"&&<><section className="kf-section-head"><div><h2>کنسول مدیریت</h2><p>نمای کلی عملیات KingFazl</p></div><span className="kf-admin-tag"><Shield size={14}/> مدیر سیستم</span></section><div className="kf-stats"><article><span><FolderKanban/></span><small>کاربران فعال</small><b>{adminData?.users?.n??"—"}</b></article><article><span><Boxes/></span><small>پروژه‌ها</small><b>{adminData?.projects?.n??"—"}</b></article><article><span><CreditCard/></span><small>درخواست شارژ باز</small><b>{adminData?.topups?.n??"—"}</b></article></div><div className="kf-two-col"><section className="kf-panel"><h3>عملیات</h3><div className="kf-list-row"><div className="kf-row-icon"><Wallet/></div><div className="kf-row-main"><b>مجموع موجودی کیف پول‌ها</b><small>جمع موجودی کاربران</small></div><strong>{money(adminData?.wallet?.n||0)}</strong></div><div className="kf-list-row"><div className="kf-row-icon"><Clock3/></div><div className="kf-row-main"><b>سفارش‌های در انتظار</b><small>پرداخت نشده</small></div><strong>{adminData?.orders?.n??"—"}</strong></div><div className="kf-list-row"><div className="kf-row-icon"><Activity/></div><div className="kf-row-main"><b>ساخت‌های فعال</b><small>صف و در حال اجرا</small></div><strong>{adminData?.builds?.n??"—"}</strong></div></section><section className="kf-panel"><h3>وضعیت زیرساخت</h3><div className="kf-service-line"><CheckCircle2/> API روی Cloudflare منتشر شده</div><div className="kf-service-line"><AlertCircle/> محیط ایزوله ساخت هنوز متصل نیست</div><div className="kf-service-line"><AlertCircle/> اتصال ارائه‌دهنده AI در انتظار پیکربندی</div><div className="kf-service-line"><AlertCircle/> درگاه پرداخت آنلاین متصل نیست</div></section></div></>}
+        <footer className="kf-footer">KingFazl · IDEA FACTORY <span>نسخه زیرساختی اولیه</span></footer>
       </div>
     </section>
+    <nav className="kf-mobile-dock">{nav.slice(0,5).map(item=><button key={item.id} className={tab===item.id?"active":""} onClick={()=>setTab(item.id)}><item.icon size={18}/><small>{item.label}</small></button>)}</nav>
   </main>;
 }
