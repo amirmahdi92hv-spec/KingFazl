@@ -2,6 +2,7 @@
 
 interface Env {
   DB: D1Database;
+  AI: Ai;
   BOT_TOKEN: string;
   ADMIN_TELEGRAM_ID: string;
   FRONTEND_ORIGIN?: string;
@@ -149,6 +150,49 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const wallet = await env.DB.prepare("SELECT balance_toman FROM wallet_accounts WHERE user_id=?").bind(user.id).first();
     const limits = await env.DB.prepare("SELECT max_projects,max_active_builds,storage_bytes FROM user_limits WHERE user_id=?").bind(user.id).first();
     return json({ user, wallet, limits });
+  }
+
+
+  if (path === "/api/ai/sessions" && request.method === "GET") {
+    const r = await env.DB.prepare("SELECT id,project_id,title,created_at,updated_at FROM ai_sessions WHERE user_id=? ORDER BY updated_at DESC LIMIT 30").bind(user.id).all();
+    return json({ sessions: r.results });
+  }
+  if (path === "/api/ai/plan" && request.method === "POST") {
+    const b = await bodyJson(request); if (!b) return err("درخواست نامعتبر است.");
+    const prompt = textField(b.prompt, 5000), projectId = textField(b.project_id, 64) || null;
+    if (prompt.length < 8) return err("شرح ایده باید حداقل ۸ نویسه باشد.");
+    if (!env.AI) return err("موتور هوش مصنوعی هنوز به Worker متصل نشده است.", 503);
+    if (projectId) {
+      const owned = await env.DB.prepare("SELECT id FROM projects WHERE id=? AND user_id=?").bind(projectId,user.id).first();
+      if (!owned) return err("پروژه متعلق به این حساب نیست.",404);
+    }
+    const model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+    const result = await env.AI.run(model, {
+      messages: [
+        { role: "system", content: "تو معمار محصول KingFazl هستی. به فارسی روان پاسخ بده. ایده را به خلاصه محصول، مخاطب، قابلیت‌های اصلی، صفحات/ماژول‌ها، فناوری پیشنهادی، مراحل ساخت و ریسک‌ها تبدیل کن. اطلاعات محرمانه یا کلید API درخواست نکن. ادعا نکن که محصول را ساخته یا منتشر کرده‌ای؛ فقط برنامه و مشخصات اجرایی تولید کن. پاسخ ساختاریافته و مختصر باشد." },
+        { role: "user", content: prompt }
+      ],
+      max_tokens: 1400,
+      temperature: 0.35
+    }) as { response?: string };
+    const answer = textField(result?.response, 12000);
+    if (!answer) return err("موتور هوش مصنوعی پاسخ معتبری برنگرداند.",502);
+    const sessionId = uuid();
+    const title = prompt.slice(0, 80);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO ai_sessions(id,user_id,project_id,title) VALUES (?,?,?,?)").bind(sessionId,user.id,projectId,title),
+      env.DB.prepare("INSERT INTO ai_messages(id,session_id,role,content,model_key) VALUES (?,?, 'user',?,?)").bind(uuid(),sessionId,prompt,model),
+      env.DB.prepare("INSERT INTO ai_messages(id,session_id,role,content,model_key) VALUES (?,?, 'assistant',?,?)").bind(uuid(),sessionId,answer,model),
+      env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,entity_type,entity_id,metadata_json) VALUES (?,?,?,'ai_session',?,?)").bind(uuid(),user.id,"ai.plan.created",sessionId,JSON.stringify({model}))
+    ]);
+    return json({ ok:true, session_id:sessionId, model, answer },201);
+  }
+  const aiSession = path.match(/^\/api\/ai\/sessions\/([a-f0-9-]+)$/i);
+  if (aiSession && request.method === "GET") {
+    const session = await env.DB.prepare("SELECT id,project_id,title,created_at,updated_at FROM ai_sessions WHERE id=? AND user_id=?").bind(aiSession[1],user.id).first();
+    if (!session) return err("گفت‌وگو پیدا نشد.",404);
+    const messages = await env.DB.prepare("SELECT id,role,content,model_key,created_at FROM ai_messages WHERE session_id=? ORDER BY created_at ASC LIMIT 100").bind(aiSession[1]).all();
+    return json({session,messages:messages.results});
   }
 
   if (path === "/api/projects" && request.method === "GET") {
