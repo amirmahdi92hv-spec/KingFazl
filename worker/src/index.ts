@@ -163,7 +163,9 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (request.method === "GET" && path === "/api/me") {
     const wallet = await env.DB.prepare("SELECT balance_toman FROM wallet_accounts WHERE user_id=?").bind(user.id).first();
     const limits = await env.DB.prepare("SELECT max_projects,max_active_builds,storage_bytes FROM user_limits WHERE user_id=?").bind(user.id).first();
-    return json({ user, wallet, limits });
+    await env.DB.prepare("UPDATE user_subscriptions SET status='expired' WHERE user_id=? AND status='active' AND expires_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now')").bind(user.id).run();
+    const subscription = await env.DB.prepare("SELECT tier,status,starts_at,expires_at FROM user_subscriptions WHERE user_id=?").bind(user.id).first();
+    return json({ user, wallet, limits, subscription });
   }
 
 
@@ -339,6 +341,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
         env.DB.prepare("UPDATE wallet_accounts SET balance_toman=balance_toman-?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND balance_toman>=?").bind(order.amount_toman,user.id,order.amount_toman),
         env.DB.prepare("INSERT INTO wallet_transactions(id,user_id,amount_toman,kind,status,reference_type,reference_id,idempotency_key,note) SELECT ?,?,?,'purchase','posted','order',?,?, 'پرداخت سفارش' WHERE changes()=1").bind(txid,user.id,-order.amount_toman,order.id,idem),
         env.DB.prepare("UPDATE orders SET status='paid',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status='pending' AND EXISTS(SELECT 1 FROM wallet_transactions WHERE idempotency_key=? AND status='posted')").bind(order.id,idem),
+        env.DB.prepare("INSERT INTO user_subscriptions(user_id,tier,status,starts_at,expires_at,last_order_id) SELECT ?,?,'active',strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now','+30 days'),? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND status='paid') ON CONFLICT(user_id) DO UPDATE SET tier=excluded.tier,status='active',starts_at=excluded.starts_at,expires_at=excluded.expires_at,last_order_id=excluded.last_order_id,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')").bind(user.id,order.tier,order.id,order.id),
       ]);
     } catch { return err("پرداخت انجام نشد؛ موجودی یا وضعیت سفارش را بررسی کنید.",409); }
     const updated=await env.DB.prepare("SELECT status FROM orders WHERE id=?").bind(order.id).first<{status:string}>();
