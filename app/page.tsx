@@ -25,6 +25,7 @@ export default function Home() {
   const [auth,setAuth]=useState<"loading"|"missing"|"ready"|"error">("loading");
   const [error,setError]=useState("");
   const [user,setUser]=useState<User|null>(null);
+  const [subscription,setSubscription]=useState<any>(null);
   const [tab,setTab]=useState<Tab>("overview");
   const [projects,setProjects]=useState<Project[]>([]);
   const [orders,setOrders]=useState<any[]>([]);
@@ -63,7 +64,7 @@ export default function Home() {
     const [me,p,w,t,n,s,o,pr,aiu]=await Promise.all([
       request("/api/me"),request("/api/projects"),request("/api/wallet"),request("/api/topups"),request("/api/notifications"),request("/api/support"),request("/api/orders"),request("/api/pricing"),request("/api/ai/usage")
     ]);
-    setUser(me.user);setProjects(p.projects||[]);setWallet(w);setTopups(t.requests||[]);setNotifications(n.notifications||[]);setSupport(s.tickets||[]);setOrders(o.orders||[]);setPricing(pr.pricing||{KF1:0,KF2:0,KF3:0,currency:"TOMAN"});setAiUsage(aiu);
+    setUser(me.user);setSubscription(me.subscription||null);setProjects(p.projects||[]);setWallet(w);setTopups(t.requests||[]);setNotifications(n.notifications||[]);setSupport(s.tickets||[]);setOrders(o.orders||[]);setPricing(pr.pricing||{KF1:0,KF2:0,KF3:0,currency:"TOMAN"});setAiUsage(aiu);
   },[request]);
 
   useEffect(()=>{
@@ -133,7 +134,7 @@ export default function Home() {
       <header className="kf-topbar"><div><div className="kf-crumb">KingFazl <span>/</span> {active?.label||"پنل مدیریت"}</div><h1>{active?.label||"پنل مدیریت"}</h1></div><div className="kf-top-actions"><button className="kf-icon-btn" onClick={refresh} aria-label="به‌روزرسانی"><RefreshCw size={17}/></button><button className="kf-icon-btn" onClick={()=>setTab("notifications")} aria-label="اعلان‌ها"><Bell size={17}/>{unread>0&&<i/>}</button><div className="kf-avatar">{user?.display_name?.slice(0,1)||"K"}</div></div></header>
       <div className="kf-content">
         {notice&&<div className="kf-notice"><CheckCircle2 size={16}/>{notice}<button onClick={()=>setNotice("")}>×</button></div>}
-        {tab==="overview"&&<><section className="kf-welcome"><div><span className="kf-eyebrow">YOUR CREATIVE COMMAND CENTER</span><h2>سلام {user?.display_name||"کاربر"}، آماده ساختیم؟</h2><p>ایده‌ات را انتخاب کن؛ KingFazl زیرساخت تبدیل آن به محصول را مدیریت می‌کند.</p></div><div className="kf-orb"><span>KF</span></div></section>
+        {tab==="overview"&&<><section className="kf-welcome"><div><span className="kf-eyebrow">YOUR CREATIVE COMMAND CENTER</span><h2>سلام {user?.display_name||"کاربر"}، آماده ساختیم؟</h2><small className="kf-current-plan">پلن فعلی: {subscription?.tier||"بدون اشتراک"}</small><p>ایده‌ات را انتخاب کن؛ KingFazl زیرساخت تبدیل آن به محصول را مدیریت می‌کند.</p></div><div className="kf-orb"><span>KF</span></div></section>
           <div className="kf-stats"><article><span><FolderKanban/></span><small>پروژه‌های فعال</small><b>{projects.length.toLocaleString("fa-IR")} / ۳</b></article><article><span><Wallet/></span><small>موجودی کیف پول</small><b>{money(balance)}</b></article><article><span><Bell/></span><small>اعلان خوانده‌نشده</small><b>{unread.toLocaleString("fa-IR")}</b></article></div>
           <section className="kf-section-head"><div><h2>شروع سریع</h2><p>یک مسیر را انتخاب کن و وارد فضای مستقل آن شو.</p></div></section>
           <div className="kf-quick-grid"><button onClick={()=>setTab("projects")}><FolderKanban/><b>ساخت پروژه جدید</b><small>وب‌سایت، فروشگاه، بات و اپ</small><ArrowUpLeft/></button><button onClick={()=>setTab("studio")}><Bot/><b>کارگاه هوشمند</b><small>تبدیل ایده به طرح اجرایی</small><ArrowUpLeft/></button><button onClick={()=>setTab("wallet")}><CreditCard/><b>کیف پول و پلن‌ها</b><small>شارژ و مدیریت سفارش‌ها</small><ArrowUpLeft/></button><button onClick={()=>setTab("support")}><CircleHelp/><b>پشتیبانی</b><small>ارتباط مستقیم با تیم KingFazl</small><ArrowUpLeft/></button></div>
