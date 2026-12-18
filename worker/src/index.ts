@@ -339,22 +339,26 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (receiptUpload && request.method === "POST") {
     const topup = await env.DB.prepare("SELECT id,status FROM topup_requests WHERE id=? AND user_id=?").bind(receiptUpload[1],user.id).first<{id:string;status:string}>();
     if (!topup || !["submitted","under_review"].includes(topup.status)) return err("درخواست شارژ پیدا نشد یا قابل ویرایش نیست.",404);
-    if (!env.ASSETS) return err("فضای ذخیره‌سازی رسید هنوز در Cloudflare فعال نشده است.",503);
     const type = (request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     const ext = type === "image/jpeg" ? "jpg" : type === "image/png" ? "png" : type === "application/pdf" ? "pdf" : "";
     if (!ext) return err("فقط تصویر JPEG، PNG یا فایل PDF پذیرفته می‌شود.");
     const declared = Number(request.headers.get("content-length") || 0);
-    if (declared > 5 * 1024 * 1024) return err("حجم رسید نباید بیشتر از ۵ مگابایت باشد.",413);
+    const maxBytes = env.ASSETS ? 5 * 1024 * 1024 : 1024 * 1024;
+    if (declared > maxBytes) return err(env.ASSETS ? "حجم رسید نباید بیشتر از ۵ مگابایت باشد." : "حجم رسید بدون R2 نباید بیشتر از ۱ مگابایت باشد.",413);
     const bytes = await request.arrayBuffer();
-    if (bytes.byteLength < 8 || bytes.byteLength > 5 * 1024 * 1024) return err("حجم فایل معتبر نیست.",413);
+    if (bytes.byteLength < 8 || bytes.byteLength > maxBytes) return err("حجم فایل معتبر نیست.",413);
     const view = new Uint8Array(bytes);
     const valid = ext === "jpg" ? view[0]===0xff && view[1]===0xd8 && view[2]===0xff
       : ext === "png" ? view[0]===0x89 && view[1]===0x50 && view[2]===0x4e && view[3]===0x47
       : new TextDecoder().decode(view.slice(0,5)) === "%PDF-";
     if (!valid) return err("محتوای فایل با نوع اعلام‌شده مطابقت ندارد.");
-    const key = "receipts/" + user.id + "/" + topup.id + "/" + uuid() + "." + ext;
-    await env.ASSETS.put(key, bytes, { httpMetadata: { contentType: type }, customMetadata: { userId: user.id, topupId: topup.id } });
-    await env.DB.prepare("UPDATE topup_requests SET receipt_object_key=? WHERE id=? AND user_id=?").bind(key,topup.id,user.id).run();
+    const key = env.ASSETS ? "receipts/" + user.id + "/" + topup.id + "/" + uuid() + "." + ext : "inline:" + uuid();
+    if (env.ASSETS) {
+      await env.ASSETS.put(key, bytes, { httpMetadata: { contentType: type }, customMetadata: { userId: user.id, topupId: topup.id } });
+      await env.DB.prepare("UPDATE topup_requests SET receipt_object_key=?,receipt_blob=NULL,receipt_content_type=? WHERE id=? AND user_id=?").bind(key,type,topup.id,user.id).run();
+    } else {
+      await env.DB.prepare("UPDATE topup_requests SET receipt_object_key=?,receipt_blob=?,receipt_content_type=? WHERE id=? AND user_id=?").bind(key,bytes,type,topup.id,user.id).run();
+    }
     await audit(env,user.id,"topup.receipt_uploaded","topup",topup.id);
     return json({ok:true,uploaded:true});
   }
@@ -467,9 +471,10 @@ async function handle(request: Request, env: Env): Promise<Response> {
 
     const adminReceipt = path.match(/^\/api\/admin\/topups\/([a-f0-9-]+)\/receipt$/i);
     if (adminReceipt && request.method === "GET") {
-      if (!env.ASSETS) return err("فضای ذخیره‌سازی رسید هنوز در Cloudflare فعال نشده است.",503);
-      const topup = await env.DB.prepare("SELECT receipt_object_key FROM topup_requests WHERE id=?").bind(adminReceipt[1]).first<{receipt_object_key:string|null}>();
+      const topup = await env.DB.prepare("SELECT receipt_object_key,receipt_blob,receipt_content_type FROM topup_requests WHERE id=?").bind(adminReceipt[1]).first<{receipt_object_key:string|null;receipt_blob:ArrayBuffer|null;receipt_content_type:string|null}>();
       if (!topup?.receipt_object_key) return err("رسیدی برای این درخواست ثبت نشده است.",404);
+      if (topup.receipt_blob) return new Response(topup.receipt_blob,{headers:{"content-type":topup.receipt_content_type || "application/octet-stream","content-disposition":"inline","cache-control":"no-store","x-content-type-options":"nosniff"}});
+      if (!env.ASSETS) return err("فایل رسید پیدا نشد.",404);
       const object = await env.ASSETS.get(topup.receipt_object_key);
       if (!object) return err("فایل رسید پیدا نشد.",404);
       return new Response(object.body,{headers:{"content-type":object.httpMetadata?.contentType || "application/octet-stream","content-disposition":"inline","cache-control":"no-store","x-content-type-options":"nosniff"}});
