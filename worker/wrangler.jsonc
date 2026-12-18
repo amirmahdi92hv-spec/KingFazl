@@ -19,11 +19,5 @@
   ],
   "ai": {
     "binding": "AI"
-  },
-  "r2_buckets": [
-    {
-      "binding": "ASSETS",
-      "bucket_name": "kingfazl-assets"
-    }
-  ]
+  }
 }
