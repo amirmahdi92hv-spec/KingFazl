@@ -575,4 +575,13 @@ export default {
       return json({error:"خطای داخلی سرویس. جزئیات محرمانه نمایش داده نمی‌شود."},500,corsHeaders(request,env));
     }
   },
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil((async () => {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM project_artifacts WHERE expires_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now')"),
+        env.DB.prepare("UPDATE projects SET status='draft',source_ref=NULL,preview_url=NULL,preview_expires_at=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status='preview' AND preview_expires_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now')"),
+        env.DB.prepare("UPDATE user_subscriptions SET status='expired',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status='active' AND expires_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+      ]);
+    })());
+  },
 };
