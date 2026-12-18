@@ -234,7 +234,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
   }
   if (path === "/api/projects" && request.method === "POST") {
     const b = await bodyJson(request); if (!b) return err("درخواست نامعتبر است.");
-    const title = textField(b.title, 80), types = ["website","store","telegram_bot","mini_app","mobile_app","ai_agent","api","other"];
+    const title = textField(b.title, 80), brief = textField(b.brief, 3000), types = ["website","store","telegram_bot","mini_app","mobile_app","ai_agent","api","other"];
     const type = textField(b.project_type, 30), tier = ["KF1","KF2","KF3"].includes(String(b.tier)) ? String(b.tier) : "KF1";
     if (!title || !types.includes(type)) return err("عنوان و نوع پروژه معتبر لازم است.");
     const limits = await env.DB.prepare("SELECT max_projects FROM user_limits WHERE user_id=?").bind(user.id).first<{max_projects:number}>();
@@ -243,7 +243,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const id = uuid();
     try {
       await env.DB.batch([
-        env.DB.prepare("INSERT INTO projects(id,user_id,title,project_type,tier,status) VALUES (?,?,?,?,?,'draft')").bind(id,user.id,title,type,tier),
+        env.DB.prepare("INSERT INTO projects(id,user_id,title,project_type,tier,status,brief) VALUES (?,?,?,?,?,'draft',?)").bind(id,user.id,title,type,tier,brief),
         env.DB.prepare("INSERT INTO project_events(id,project_id,actor_user_id,event_type) VALUES (?,?,?,'created')").bind(uuid(),id,user.id),
         env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,entity_type,entity_id) VALUES (?,?,?,'project',?)").bind(uuid(),user.id,"project.created",id),
       ]);
