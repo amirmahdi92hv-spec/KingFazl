@@ -27,6 +27,21 @@ const err = (message: string, status = 400) => json({ error: message }, status);
 
 function corsHeaders(request: Request, env: Env): Headers {
   const h = new Headers({ Vary: "Origin" });
+
+  const publicPreview = path.match(/^\/preview\/([a-f0-9-]+)$/i);
+  if (publicPreview && request.method === "GET") {
+    const artifact = await env.DB.prepare("SELECT content_text,expires_at FROM project_artifacts WHERE id=? AND artifact_type='html_preview'").bind(publicPreview[1]).first<{content_text:string;expires_at:string}>();
+    if (!artifact) return err("پیش‌نمایش پیدا نشد.",404);
+    if (new Date(artifact.expires_at).getTime() <= Date.now()) return err("مهلت پیش‌نمایش تمام شده است.",410);
+    return new Response(artifact.content_text,{headers:{
+      "content-type":"text/html; charset=utf-8",
+      "cache-control":"no-store",
+      "content-security-policy":"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; script-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "x-content-type-options":"nosniff",
+      "referrer-policy":"no-referrer"
+    }});
+  }
+
   const origin = request.headers.get("Origin");
   if (origin && env.FRONTEND_ORIGIN && origin === env.FRONTEND_ORIGIN) {
     h.set("Access-Control-Allow-Origin", origin);
@@ -296,7 +311,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const artifactId = uuid();
     await env.DB.batch([
       env.DB.prepare("INSERT INTO project_artifacts(id,project_id,user_id,artifact_type,filename,content_text,expires_at) VALUES (?,?,?,'html_preview','index.html',?,strftime('%Y-%m-%dT%H:%M:%fZ','now','+72 hours'))").bind(artifactId,projectId,user.id,html),
-      env.DB.prepare("UPDATE projects SET status='preview',source_ref=?,preview_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+72 hours'),preview_url=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND user_id=?").bind(artifactId,"/api/projects/"+projectId+"/artifact",projectId,user.id),
+      env.DB.prepare("UPDATE projects SET status='preview',source_ref=?,preview_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+72 hours'),preview_url=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND user_id=?").bind(artifactId,new URL("/preview/"+artifactId,request.url).toString(),projectId,user.id),
       env.DB.prepare("INSERT INTO project_events(id,project_id,actor_user_id,event_type,details_json) VALUES (?,?,?,'preview_generated',?)").bind(uuid(),projectId,user.id,JSON.stringify({artifact_id:artifactId,model})),
       env.DB.prepare("UPDATE ai_usage SET output_chars=output_chars+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND usage_day=?").bind(html.length,user.id,day),
       env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,entity_type,entity_id,metadata_json) VALUES (?,?,?,'project',?,?)").bind(uuid(),user.id,"project.preview.generated",projectId,JSON.stringify({artifact_id:artifactId,model}))
