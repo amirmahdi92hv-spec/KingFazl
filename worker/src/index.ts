@@ -3,6 +3,7 @@
 interface Env {
   DB: D1Database;
   AI: Ai;
+  ASSETS: R2Bucket;
   BOT_TOKEN: string;
   ADMIN_TELEGRAM_ID: string;
   FRONTEND_ORIGIN?: string;
@@ -250,6 +251,30 @@ async function handle(request: Request, env: Env): Promise<Response> {
     return json({ok:true,request:{id,amount_toman:amount,status:"submitted"}},201);
   }
 
+
+  const receiptUpload = path.match(/^\/api\/topups\/([a-f0-9-]+)\/receipt$/i);
+  if (receiptUpload && request.method === "POST") {
+    const topup = await env.DB.prepare("SELECT id,status FROM topup_requests WHERE id=? AND user_id=?").bind(receiptUpload[1],user.id).first<{id:string;status:string}>();
+    if (!topup || !["submitted","under_review"].includes(topup.status)) return err("درخواست شارژ پیدا نشد یا قابل ویرایش نیست.",404);
+    const type = (request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    const ext = type === "image/jpeg" ? "jpg" : type === "image/png" ? "png" : type === "application/pdf" ? "pdf" : "";
+    if (!ext) return err("فقط تصویر JPEG، PNG یا فایل PDF پذیرفته می‌شود.");
+    const declared = Number(request.headers.get("content-length") || 0);
+    if (declared > 5 * 1024 * 1024) return err("حجم رسید نباید بیشتر از ۵ مگابایت باشد.",413);
+    const bytes = await request.arrayBuffer();
+    if (bytes.byteLength < 8 || bytes.byteLength > 5 * 1024 * 1024) return err("حجم فایل معتبر نیست.",413);
+    const view = new Uint8Array(bytes);
+    const valid = ext === "jpg" ? view[0]===0xff && view[1]===0xd8 && view[2]===0xff
+      : ext === "png" ? view[0]===0x89 && view[1]===0x50 && view[2]===0x4e && view[3]===0x47
+      : new TextDecoder().decode(view.slice(0,5)) === "%PDF-";
+    if (!valid) return err("محتوای فایل با نوع اعلام‌شده مطابقت ندارد.");
+    const key = "receipts/" + user.id + "/" + topup.id + "/" + uuid() + "." + ext;
+    await env.ASSETS.put(key, bytes, { httpMetadata: { contentType: type }, customMetadata: { userId: user.id, topupId: topup.id } });
+    await env.DB.prepare("UPDATE topup_requests SET receipt_object_key=? WHERE id=? AND user_id=?").bind(key,topup.id,user.id).run();
+    await audit(env,user.id,"topup.receipt_uploaded","topup",topup.id);
+    return json({ok:true,uploaded:true});
+  }
+
   if (path === "/api/orders" && request.method === "GET") {
     const r=await env.DB.prepare("SELECT id,project_id,tier,amount_toman,status,created_at,updated_at FROM orders WHERE user_id=? ORDER BY created_at DESC LIMIT 30").bind(user.id).all();
     return json({orders:r.results});
@@ -354,6 +379,16 @@ async function handle(request: Request, env: Env): Promise<Response> {
       const r=await env.DB.prepare("SELECT id,telegram_user_id,telegram_username,display_name,role,status,created_at FROM users WHERE (?='' OR display_name LIKE '%'||?||'%' OR telegram_user_id LIKE '%'||?||'%') ORDER BY created_at DESC LIMIT 100").bind(q,q,q).all();
       return json({users:r.results});
     }
+
+    const adminReceipt = path.match(/^\/api\/admin\/topups\/([a-f0-9-]+)\/receipt$/i);
+    if (adminReceipt && request.method === "GET") {
+      const topup = await env.DB.prepare("SELECT receipt_object_key FROM topup_requests WHERE id=?").bind(adminReceipt[1]).first<{receipt_object_key:string|null}>();
+      if (!topup?.receipt_object_key) return err("رسیدی برای این درخواست ثبت نشده است.",404);
+      const object = await env.ASSETS.get(topup.receipt_object_key);
+      if (!object) return err("فایل رسید پیدا نشد.",404);
+      return new Response(object.body,{headers:{"content-type":object.httpMetadata?.contentType || "application/octet-stream","content-disposition":"inline","cache-control":"no-store","x-content-type-options":"nosniff"}});
+    }
+
     if(path==="/api/admin/topups" && request.method==="GET"){
       const r=await env.DB.prepare("SELECT t.id,t.user_id,u.display_name,u.telegram_user_id,t.amount_toman,t.status,t.receipt_object_key,t.submitted_at FROM topup_requests t JOIN users u ON u.id=t.user_id ORDER BY t.submitted_at DESC LIMIT 100").all();
       return json({requests:r.results});
