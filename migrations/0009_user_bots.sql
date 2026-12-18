@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS user_bots (
   expires_at TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','expired')),
   last_update_id INTEGER NOT NULL DEFAULT -1,
+  message_count INTEGER NOT NULL DEFAULT 0,
+  last_message_at INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 CREATE INDEX IF NOT EXISTS idx_user_bots_owner ON user_bots(user_id,created_at DESC);
