@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.cloudflare.com/wrangler/config-schema.json",
+  "name": "kingfazl-platform-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-19",
+  "workers_dev": true,
+  "vars": {
+    "ADMIN_TELEGRAM_ID": "6597994703"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "kingfazl-db",
+      "database_id": "REPLACE_WITH_KINGFAZL_D1_DATABASE_ID",
+      "migrations_dir": "../migrations"
+    }
+  ]
+}
