@@ -251,6 +251,57 @@ async function handle(request: Request, env: Env): Promise<Response> {
     return json({ ok:true, project:{id,title,project_type:type,tier,status:"draft"} },201);
   }
   const projectMatch = path.match(/^\/api\/projects\/([a-f0-9-]+)$/i);
+
+  if (projectMatch && request.method === "POST" && path.endsWith("/generate")) {
+    const projectId = projectMatch[1];
+    const project = await env.DB.prepare("SELECT id,title,project_type,tier,brief,status FROM projects WHERE id=? AND user_id=?").bind(projectId,user.id).first<{id:string;title:string;project_type:string;tier:string;brief:string|null;status:string}>();
+    if (!project) return err("پروژه پیدا نشد.",404);
+    if (!env.AI) return err("موتور هوش مصنوعی متصل نیست.",503);
+    const day = new Date().toISOString().slice(0,10);
+    const aiSettings = await env.DB.prepare("SELECT value_json FROM app_settings WHERE key='ai'").first<{value_json:string}>();
+    let dailyLimit = 5;
+    try { const cfg = JSON.parse(aiSettings?.value_json || "{}"); if (Number.isInteger(cfg.daily_limit)) dailyLimit = Math.max(1,Math.min(20,cfg.daily_limit)); } catch {}
+    const reservation = await env.DB.prepare("INSERT INTO ai_usage(user_id,usage_day,request_count,input_chars) VALUES (?,?,1,?) ON CONFLICT(user_id,usage_day) DO UPDATE SET request_count=request_count+1,input_chars=input_chars+excluded.input_chars,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE ai_usage.request_count < ?").bind(user.id,day,(project.brief || project.title).length,dailyLimit).run();
+    if (!reservation.meta.changes) return err("به سقف روزانه استفاده از هوش مصنوعی رسیدی. فردا دوباره امتحان کن.",429);
+    const model = "@cf/qwen/qwen2.5-coder-32b-instruct";
+    const result = await env.AI.run(model, {
+      messages: [
+        { role: "system", content: "You are a senior frontend engineer building a static product prototype for KingFazl. Output ONLY a complete valid HTML document, no markdown fences, no explanation. Use Persian language and RTL layout. Make it polished, responsive, accessible and detailed. Use embedded CSS only. Do not include JavaScript, script tags, event handlers, forms, iframes, external stylesheets, API calls, trackers, analytics, or network requests. Use CSS-only interactions and local placeholder content. No secrets, no login or real payment collection. Include clear sample/demo labels for any fake data." },
+        { role: "user", content: "Create a complete static HTML prototype for this project. Project title: " + project.title + ". Product type: " + project.project_type + ". User brief: " + (project.brief || "Create an elegant first version with dashboard, responsive navigation and realistic sample content.") + ". Return only the HTML document." }
+      ],
+      max_tokens: 3000,
+      temperature: 0.25
+    }) as { response?: string };
+    let html = textField(result?.response, 100000).trim();
+    html = html.replace(/^\x60{3}(?:html)?\s*/i,"").replace(/\s*\x60{3}$/,"");
+    html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,"")
+      .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/gi,"")
+      .replace(/<(form|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,"")
+      .replace(/<\/(?:form|object|embed)\s*>/gi,"")
+      .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi,"")
+      .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi,"")
+      .replace(/<link\b[^>]*>/gi,"");
+    if (!/^<!doctype html|^<html\b/i.test(html) || html.length < 300 || html.length > 100000) return err("خروجی مدل HTML معتبر و قابل پیش‌نمایش نبود. دوباره تلاش کن.",502);
+    const csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data: https:; script-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'\">";
+    if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, m => m + csp);
+    else html = "<!doctype html><html lang=\"fa\" dir=\"rtl\"><head><meta charset=\"utf-8\">" + csp + "</head><body>" + html + "</body></html>";
+    const artifactId = uuid();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO project_artifacts(id,project_id,user_id,artifact_type,filename,content_text,expires_at) VALUES (?,?,?,'html_preview','index.html',?,strftime('%Y-%m-%dT%H:%M:%fZ','now','+72 hours'))").bind(artifactId,projectId,user.id,html),
+      env.DB.prepare("UPDATE projects SET status='preview',source_ref=?,preview_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+72 hours'),preview_url=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND user_id=?").bind(artifactId,"/api/projects/"+projectId+"/artifact",projectId,user.id),
+      env.DB.prepare("INSERT INTO project_events(id,project_id,actor_user_id,event_type,details_json) VALUES (?,?,?,'preview_generated',?)").bind(uuid(),projectId,user.id,JSON.stringify({artifact_id:artifactId,model})),
+      env.DB.prepare("UPDATE ai_usage SET output_chars=output_chars+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND usage_day=?").bind(html.length,user.id,day),
+      env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,entity_type,entity_id,metadata_json) VALUES (?,?,?,'project',?,?)").bind(uuid(),user.id,"project.preview.generated",projectId,JSON.stringify({artifact_id:artifactId,model}))
+    ]);
+    return json({ok:true,artifact_id:artifactId,html,expires_in_hours:72,status:"preview"},201);
+  }
+  if (projectMatch && request.method === "GET" && path.endsWith("/artifact")) {
+    const artifact = await env.DB.prepare("SELECT id,filename,content_text,expires_at FROM project_artifacts WHERE project_id=? AND user_id=? ORDER BY created_at DESC LIMIT 1").bind(projectMatch[1],user.id).first<{id:string;filename:string;content_text:string;expires_at:string}>();
+    if (!artifact) return err("پیش‌نمایشی برای این پروژه ثبت نشده است.",404);
+    if (new Date(artifact.expires_at).getTime() <= Date.now()) return err("مهلت پیش‌نمایش تمام شده است.",410);
+    return json({artifact_id:artifact.id,filename:artifact.filename,html:artifact.content_text,expires_at:artifact.expires_at});
+  }
+
   if (projectMatch && request.method === "GET") {
     const p = await env.DB.prepare("SELECT id,title,project_type,tier,status,preview_url,preview_expires_at,created_at,updated_at FROM projects WHERE id=? AND user_id=?").bind(projectMatch[1],user.id).first();
     return p ? json({project:p}) : err("پروژه پیدا نشد.",404);
