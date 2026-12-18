@@ -13,7 +13,7 @@ All private routes require fresh, signed Telegram Mini App `initData` in `X-Tele
 - `GET|POST /api/orders`; `POST /api/orders/:id/pay`
 - `GET /api/notifications`; `POST /api/notifications/:id/read`
 - `GET|POST /api/support`; `GET|POST /api/support/:id`
-- `POST /api/ai/plan`; `GET /api/ai/sessions`; `GET /api/ai/sessions/:id`
+- `POST /api/ai/plan`; `GET /api/ai/usage`; `GET /api/ai/sessions`; `GET /api/ai/sessions/:id`\n- `POST /api/projects/:id/generate`; `GET /api/projects/:id/artifact` — generates a static, script-free HTML preview that expires after 72 hours and is sandboxed in the Mini App.
 
 ## Admin API
 
@@ -49,7 +49,7 @@ The deployment workflow installs a random webhook secret, registers `/telegram/w
 - Workers AI binding: `AI`
 - Worker secret: `BOT_TOKEN` (and generated `TELEGRAM_WEBHOOK_SECRET`)
 - Variables: `ADMIN_TELEGRAM_ID`, `FRONTEND_ORIGIN`, `WEB_APP_URL`
-- R2 is optional. Enable R2 in Cloudflare before using receipt upload/view endpoints.
+- Receipt files are stored privately in D1 up to 1 MB when R2 is disabled; with R2 enabled the limit is 5 MB. R2 is optional.\n- AI usage is capped at 5 requests per user per UTC day by default (admin setting can lower/raise up to 20). Generated previews are static HTML only; they do not run scripts, connect to external APIs, or deploy as production apps.
 
 ## Deploy and migrations
 
