@@ -3,7 +3,7 @@
 interface Env {
   DB: D1Database;
   AI: Ai;
-  ASSETS: R2Bucket;
+  ASSETS?: R2Bucket;
   BOT_TOKEN: string;
   ADMIN_TELEGRAM_ID: string;
   FRONTEND_ORIGIN?: string;
@@ -264,6 +264,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (receiptUpload && request.method === "POST") {
     const topup = await env.DB.prepare("SELECT id,status FROM topup_requests WHERE id=? AND user_id=?").bind(receiptUpload[1],user.id).first<{id:string;status:string}>();
     if (!topup || !["submitted","under_review"].includes(topup.status)) return err("درخواست شارژ پیدا نشد یا قابل ویرایش نیست.",404);
+    if (!env.ASSETS) return err("فضای ذخیره‌سازی رسید هنوز در Cloudflare فعال نشده است.",503);
     const type = (request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     const ext = type === "image/jpeg" ? "jpg" : type === "image/png" ? "png" : type === "application/pdf" ? "pdf" : "";
     if (!ext) return err("فقط تصویر JPEG، PNG یا فایل PDF پذیرفته می‌شود.");
@@ -390,6 +391,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
 
     const adminReceipt = path.match(/^\/api\/admin\/topups\/([a-f0-9-]+)\/receipt$/i);
     if (adminReceipt && request.method === "GET") {
+      if (!env.ASSETS) return err("فضای ذخیره‌سازی رسید هنوز در Cloudflare فعال نشده است.",503);
       const topup = await env.DB.prepare("SELECT receipt_object_key FROM topup_requests WHERE id=?").bind(adminReceipt[1]).first<{receipt_object_key:string|null}>();
       if (!topup?.receipt_object_key) return err("رسیدی برای این درخواست ثبت نشده است.",404);
       const object = await env.ASSETS.get(topup.receipt_object_key);
