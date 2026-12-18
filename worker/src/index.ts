@@ -98,8 +98,8 @@ const intField = (v: unknown, min: number, max: number) => Number.isSafeInteger(
 
 
 async function botVaultKey(env: Env): Promise<CryptoKey> {
-  if (!env.TELEGRAM_WEBHOOK_SECRET) throw new Error("Bot vault is not configured");
-  const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.TELEGRAM_WEBHOOK_SECRET + "|kingfazl-user-bots-v1"));
+  if (!env.BOT_TOKEN) throw new Error("Bot vault is not configured");
+  const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.BOT_TOKEN + "|kingfazl-user-bots-v1"));
   return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 function toB64(bytes: Uint8Array): string {
