@@ -1,42 +1,42 @@
 # KingFazl Platform API
 
-This is an isolated Cloudflare Worker API. It does not replace the existing Next.js dashboard.
+Cloudflare Worker API for the KingFazl Telegram Mini App. All private routes require a fresh, signed Telegram Mini App `initData` value in `X-Telegram-Init-Data`. Never accept a client-supplied Telegram ID as authentication.
 
-## Implemented endpoints
+## Public
+- `GET /health` — Worker and D1 health.
 
-- `GET /health` — public service health check.
-- `POST /api/auth/telegram` — validates Telegram Mini App `initData` using the bot token and returns the account profile.
-- `GET /api/me` — returns the authenticated account.
-- `GET /api/projects` — lists up to 50 non-archived projects.
-- `POST /api/projects` — creates a draft project; enforces the three-project limit.
+## User API
+- `POST /api/auth/telegram`, `GET /api/me`
+- `GET|POST /api/projects`; `GET|PATCH /api/projects/:id` (PATCH only archives).
+- `GET /api/wallet`
+- `GET|POST /api/topups` — create a pending manual top-up request; it never credits the wallet.
+- `GET|POST /api/orders`; `POST /api/orders/:id/pay` — prices are read from admin settings and payment debits the wallet.
+- `GET /api/notifications`; `POST /api/notifications/:id/read`
+- `GET|POST /api/support`; `GET|POST /api/support/:id`
 
-Authenticated routes require the original Telegram `initData` in the `X-Telegram-Init-Data` header. The API validates its HMAC and freshness on every request. Never accept a client-supplied Telegram numeric ID as proof of identity.
+## Admin API
+Admin access is granted only to the verified Telegram numeric ID in `ADMIN_TELEGRAM_ID`.
+- `GET /api/admin/overview`
+- `GET /api/admin/users?q=`
+- `GET /api/admin/projects`
+- `GET /api/admin/topups`
+- `POST /api/admin/topups/:id/review` with `{ "decision": "approve"|"reject", "payment_verified": true, "note": "..." }`
+- `GET|PATCH /api/admin/settings` — supported keys: `platform`, `pricing`, `payment`, `ai`, `limits`.
+- `GET /api/admin/audit`
 
-The configured manager ID is `6597994703`. It is compared only after Telegram's signature has been verified.
+## Security and money handling
+- Telegram `initData` HMAC is verified server-side and rejected when older than 24 hours or dated in the future.
+- Wallet amounts are integer Toman. Posted ledger entries are immutable.
+- A top-up receipt is not proof of payment. The admin review endpoint requires an explicit `payment_verified: true`; the operator must independently confirm the bank credit before approving.
+- Order prices are server-side settings, never trusted from the client. Payment uses a unique ledger idempotency key.
+- Projects are capped by per-user limits and a database trigger; one active build per user is enforced by a unique partial index.
+- Generated code is not executed in this API Worker. A separate isolated build runner is required before enabling build execution.
 
-## One-time configuration still required
+## Required Worker configuration
+- D1 binding: `DB` → `kingfazl-db`
+- Worker secret: `BOT_TOKEN`
+- Variable: `ADMIN_TELEGRAM_ID`
+- Variable to configure before browser frontend use: `FRONTEND_ORIGIN` (exact HTTPS origin only).
 
-1. Replace `REPLACE_WITH_KINGFAZL_D1_DATABASE_ID` in `wrangler.jsonc` with the ID of the existing `kingfazl-db` database.
-2. Install dependencies: `npm install`.
-3. Add the bot token as a Worker secret: `npx wrangler secret put BOT_TOKEN`.
-4. Set `FRONTEND_ORIGIN` to the exact deployed frontend origin when the frontend is ready to call this API.
-5. Apply migrations locally, inspect the schema, then apply remotely only after confirming the database ID and target environment.
-
-## Local development
-
-From this directory:
-
-```bash
-npm install
-npm run dev
-```
-
-## Production database migration
-
-After confirming the database ID and configuration:
-
-```bash
-npm run db:remote
-```
-
-Do not run the remote migration against an unverified database. The API intentionally has no payment approval, build execution, or public deployment endpoint yet; those require additional authorization, audit, and isolation controls.
+## Deploy and migrations
+The GitHub Actions workflow typechecks, uploads the bot token, applies additive D1 migrations remotely, then deploys the Worker. Run migrations only against the configured `kingfazl-db` database ID.
