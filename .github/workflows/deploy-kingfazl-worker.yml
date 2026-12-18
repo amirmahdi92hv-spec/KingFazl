@@ -72,6 +72,8 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
         run: |
+          BOT_USERNAME="$(curl -fsS "https://api.telegram.org/bot${BOT_TOKEN}/getMe" | jq -r '.result.username')"
+          echo "Configured Telegram bot: @${BOT_USERNAME}"
           WEBHOOK_SECRET="$(openssl rand -hex 32)"
           printf '%s' "$WEBHOOK_SECRET" | npx wrangler secret put TELEGRAM_WEBHOOK_SECRET --name kingfazl-platform-api
           curl -fsS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/setWebhook" \
