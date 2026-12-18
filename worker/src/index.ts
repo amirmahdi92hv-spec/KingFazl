@@ -27,21 +27,6 @@ const err = (message: string, status = 400) => json({ error: message }, status);
 
 function corsHeaders(request: Request, env: Env): Headers {
   const h = new Headers({ Vary: "Origin" });
-
-  const publicPreview = path.match(/^\/preview\/([a-f0-9-]+)$/i);
-  if (publicPreview && request.method === "GET") {
-    const artifact = await env.DB.prepare("SELECT content_text,expires_at FROM project_artifacts WHERE id=? AND artifact_type='html_preview'").bind(publicPreview[1]).first<{content_text:string;expires_at:string}>();
-    if (!artifact) return err("پیش‌نمایش پیدا نشد.",404);
-    if (new Date(artifact.expires_at).getTime() <= Date.now()) return err("مهلت پیش‌نمایش تمام شده است.",410);
-    return new Response(artifact.content_text,{headers:{
-      "content-type":"text/html; charset=utf-8",
-      "cache-control":"no-store",
-      "content-security-policy":"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; script-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
-      "x-content-type-options":"nosniff",
-      "referrer-policy":"no-referrer"
-    }});
-  }
-
   const origin = request.headers.get("Origin");
   if (origin && env.FRONTEND_ORIGIN && origin === env.FRONTEND_ORIGIN) {
     h.set("Access-Control-Allow-Origin", origin);
@@ -152,6 +137,21 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const h = corsHeaders(request, env);
     return request.headers.get("Origin") && !h.has("Access-Control-Allow-Origin") ? err("مبدأ درخواست مجاز نیست.", 403) : new Response(null, { status: 204, headers: h });
   }
+
+  const publicPreview = path.match(/^\/preview\/([a-f0-9-]+)$/i);
+  if (publicPreview && request.method === "GET") {
+    const artifact = await env.DB.prepare("SELECT content_text,expires_at FROM project_artifacts WHERE id=? AND artifact_type='html_preview'").bind(publicPreview[1]).first<{content_text:string;expires_at:string}>();
+    if (!artifact) return err("پیش‌نمایش پیدا نشد.",404);
+    if (new Date(artifact.expires_at).getTime() <= Date.now()) return err("مهلت پیش‌نمایش تمام شده است.",410);
+    return new Response(artifact.content_text,{headers:{
+      "content-type":"text/html; charset=utf-8",
+      "cache-control":"no-store",
+      "content-security-policy":"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; script-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "x-content-type-options":"nosniff",
+      "referrer-policy":"no-referrer"
+    }});
+  }
+
   if (request.method === "GET" && path === "/health") {
     const db = await env.DB.prepare("SELECT 1 AS ok").first<{ok:number}>().catch(() => null);
     return json({ ok: !!db, service: "kingfazl-platform-api", database: !!db, time: nowIso() }, db ? 200 : 503);
