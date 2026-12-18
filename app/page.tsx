@@ -108,6 +108,7 @@ export default function Home() {
 
 
 
+  function downloadPreview(){if(!previewHtml)return;const blob=new Blob([previewHtml],{type:"text/html;charset=utf-8"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=(previewTitle||"kingfazl-preview").replace(/[^a-z0-9آ-ی_-]+/gi,"-")+".html";a.click();URL.revokeObjectURL(url);}
   async function generateProject(id:string,name:string){setBusy(true);setNotice("");try{const data=await request("/api/projects/"+id+"/generate",{method:"POST",body:"{}"});setPreviewHtml(data.html);setPreviewTitle(name);setPreviewExpiry(new Date(Date.now()+72*60*60*1000).toLocaleString("fa-IR"));await loadCore();setNotice("پیش‌نمایش ایمن ساخته شد؛ تا ۷۲ ساعت در دسترس است.");}catch(x){setNotice(x instanceof Error?x.message:"خطا");}finally{setBusy(false);}}
   async function openProjectPreview(id:string,name:string){setBusy(true);try{const data=await request("/api/projects/"+id+"/artifact");setPreviewHtml(data.html);setPreviewTitle(name);setPreviewExpiry(new Date(data.expires_at).toLocaleString("fa-IR"));}catch(x){setNotice(x instanceof Error?x.message:"خطا");}finally{setBusy(false);}}
   async function createOrder(tierName:string){setBusy(true);setNotice("");try{await request("/api/orders",{method:"POST",body:JSON.stringify({tier:tierName})});await loadCore();setNotice("سفارش پلن ثبت شد؛ برای پرداخت از کیف پول اقدام کن.");}catch(x){setNotice(x instanceof Error?x.message:"خطا");}finally{setBusy(false);}}
@@ -155,7 +156,7 @@ export default function Home() {
         <footer className="kf-footer">KingFazl · IDEA FACTORY <span>نسخه زیرساختی اولیه</span></footer>
       </div>
     </section>
-    {previewHtml&&<div className="kf-preview-modal"><section className="kf-preview-window"><header><div><b>{previewTitle}</b><small>پیش‌نمایش ایزوله · اعتبار تا {previewExpiry}</small></div><button className="kf-icon-btn" onClick={()=>setPreviewHtml(null)} aria-label="بستن">×</button></header><iframe title={"پیش‌نمایش "+previewTitle} sandbox="" referrerPolicy="no-referrer" srcDoc={previewHtml}/></section></div>}
+    {previewHtml&&<div className="kf-preview-modal"><section className="kf-preview-window"><header><div><b>{previewTitle}</b><small>پیش‌نمایش ایزوله · اعتبار تا {previewExpiry}</small></div><div className="kf-preview-actions"><button className="kf-small-btn" onClick={downloadPreview}>دانلود HTML</button><button className="kf-icon-btn" onClick={()=>setPreviewHtml(null)} aria-label="بستن">×</button></div></header><iframe title={"پیش‌نمایش "+previewTitle} sandbox="" referrerPolicy="no-referrer" srcDoc={previewHtml}/></section></div>}
     <nav className="kf-mobile-dock">{nav.slice(0,5).map(item=><button key={item.id} className={tab===item.id?"active":""} onClick={()=>setTab(item.id)}><item.icon size={18}/><small>{item.label}</small></button>)}</nav>
   </main>;
 }
