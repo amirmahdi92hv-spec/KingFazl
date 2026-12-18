@@ -108,12 +108,17 @@ async function telegramWebhook(request: Request, env: Env): Promise<Response> {
   let text = "برای مدیریت پروژه‌ها، کیف پول و پشتیبانی از دکمه ورود به KingFazl استفاده کن.";
   if (command === "/start" || command === "/help") {
     text = "به کارخانه ایده KingFazl خوش آمدی. از اینجا می‌توانی وب‌سایت، فروشگاه، ربات، اپلیکیشن و ابزار هوشمندت را مدیریت کنی.";
+  } else if (command === "/support") {
+    text = "برای پیگیری مستقیم، از راه ارتباطی پشتیبانی استفاده کن یا از بخش پشتیبانی داخل پنل درخواست ثبت کن.";
   }
   const payload = {
     chat_id: chatId,
     text,
     reply_markup: {
-      inline_keyboard: [[{ text: "ورود به KingFazl", web_app: { url: env.WEB_APP_URL } }]],
+      inline_keyboard: [
+        [{ text: "ورود به KingFazl", web_app: { url: env.WEB_APP_URL } }],
+        [{ text: "پشتیبانی مستقیم", url: "https://t.me/Amir_git7" }]
+      ],
     },
   };
   const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/sendMessage", {
