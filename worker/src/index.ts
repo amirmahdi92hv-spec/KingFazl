@@ -237,6 +237,13 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const title = textField(b.title, 80), brief = textField(b.brief, 3000), types = ["website","store","telegram_bot","mini_app","mobile_app","ai_agent","api","other"];
     const type = textField(b.project_type, 30), tier = ["KF1","KF2","KF3"].includes(String(b.tier)) ? String(b.tier) : "KF1";
     if (!title || !types.includes(type)) return err("عنوان و نوع پروژه معتبر لازم است.");
+    const activeSub = await env.DB.prepare("SELECT tier FROM user_subscriptions WHERE user_id=? AND status='active' AND expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')").bind(user.id).first<{tier:string}>();
+    const pricingRow = await env.DB.prepare("SELECT value_json FROM app_settings WHERE key='pricing'").first<{value_json:string}>();
+    let pricing: Record<string,number> = {KF1:0,KF2:0,KF3:0};
+    try { pricing = JSON.parse(pricingRow?.value_json || "{}") as Record<string,number>; } catch {}
+    const effectiveTier = activeSub?.tier || (Number(pricing.KF1 || 0) === 0 ? "KF1" : "");
+    const rank: Record<string,number> = {KF1:1,KF2:2,KF3:3};
+    if (!effectiveTier || rank[tier] > rank[effectiveTier]) return err("برای استفاده از این پلن ابتدا اشتراک مربوطه را از کیف پول خریداری کن.",403);
     const limits = await env.DB.prepare("SELECT max_projects FROM user_limits WHERE user_id=?").bind(user.id).first<{max_projects:number}>();
     const count = await env.DB.prepare("SELECT COUNT(*) AS total FROM projects WHERE user_id=? AND status<>'archived'").bind(user.id).first<{total:number}>();
     if ((count?.total ?? 0) >= (limits?.max_projects ?? 3)) return err("سقف پروژه‌های حساب پر شده است.", 409);
