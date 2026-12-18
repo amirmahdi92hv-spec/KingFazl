@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import Script from "next/script";
 import "./globals.css";
 
@@ -6,8 +6,9 @@ export const metadata: Metadata = {
   title: "KingFazl | کارخانه ایده",
   description: "مرکز فرماندهی ساخت وب‌سایت، اپلیکیشن، ربات و ابزارهای هوشمند KingFazl",
   applicationName: "KingFazl",
-  themeColor: "#f6f5f1",
 };
+
+export const viewport: Viewport = { themeColor: "#f6f5f1" };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
