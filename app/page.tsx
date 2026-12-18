@@ -7,7 +7,7 @@ declare global {
   interface Window { Telegram?: { WebApp?: { initData: string; ready: () => void; expand: () => void; close: () => void; colorScheme?: string } } }
 }
 
-const API = process.env.NEXT_PUBLIC_KF_API_URL || "";
+const API = process.env.NEXT_PUBLIC_KF_API_URL || "https://kingfazl-platform-api.amirmahdi92hv.workers.dev";
 type User = { id:string; display_name:string; telegram_user_id:string; telegram_username:string|null; role:string; status:string };
 type Project = { id:string; title:string; project_type:string; tier:string; status:string; preview_url?:string|null; created_at:string };
 type Tab = "overview"|"projects"|"studio"|"wallet"|"support"|"notifications"|"admin";
