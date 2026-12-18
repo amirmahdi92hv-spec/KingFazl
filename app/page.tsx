@@ -155,7 +155,7 @@ export default function Home() {
         <footer className="kf-footer">KingFazl · IDEA FACTORY <span>نسخه زیرساختی اولیه</span></footer>
       </div>
     </section>
-    {previewHtml&&<div className="kf-preview-modal"><section className="kf-preview-window"><header><div><b>{previewTitle}</b><small>پیش‌نمایش ایزوله · اعتبار تا {previewExpiry}</small></div><button className="kf-icon-btn" onClick={()=>setPreviewHtml(null)} aria-label="بستن">×</button></header><iframe title={"پیش‌نمایش "+previewTitle} sandbox="" srcDoc={previewHtml}/></section></div>}
+    {previewHtml&&<div className="kf-preview-modal"><section className="kf-preview-window"><header><div><b>{previewTitle}</b><small>پیش‌نمایش ایزوله · اعتبار تا {previewExpiry}</small></div><button className="kf-icon-btn" onClick={()=>setPreviewHtml(null)} aria-label="بستن">×</button></header><iframe title={"پیش‌نمایش "+previewTitle} sandbox="" referrerPolicy="no-referrer" srcDoc={previewHtml}/></section></div>}
     <nav className="kf-mobile-dock">{nav.slice(0,5).map(item=><button key={item.id} className={tab===item.id?"active":""} onClick={()=>setTab(item.id)}><item.icon size={18}/><small>{item.label}</small></button>)}</nav>
   </main>;
 }
