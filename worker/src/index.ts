@@ -68,10 +68,10 @@ async function verifyTelegramInitData(initData: string, botToken: string): Promi
 
   const entries = Array.from(params.entries())
     .filter(([key]) => key !== "hash")
-    .sort(([a], [b]) => a.localeCompare(b));
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const dataCheckString = entries.map(([key, value]) => `${key}=${value}`).join("\n");
 
-  const secretKey = await hmac(new TextEncoder().encode(botToken), "WebAppData");
+  const secretKey = await hmac(new TextEncoder().encode("WebAppData"), botToken);
   const expected = toHex(await hmac(secretKey, dataCheckString));
   const actualBytes = new Uint8Array(expected.length / 2);
   const suppliedBytes = new Uint8Array(hashes[0].length / 2);
