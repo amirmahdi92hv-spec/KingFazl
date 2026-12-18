@@ -189,9 +189,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const aiSettings = await env.DB.prepare("SELECT value_json FROM app_settings WHERE key='ai'").first<{value_json:string}>();
     let dailyLimit = 5;
     try { const cfg = JSON.parse(aiSettings?.value_json || "{}"); if (Number.isInteger(cfg.daily_limit)) dailyLimit = Math.max(1,Math.min(20,cfg.daily_limit)); } catch {}
-    const usage = await env.DB.prepare("SELECT request_count FROM ai_usage WHERE user_id=? AND usage_day=?").bind(user.id,day).first<{request_count:number}>();
-    if ((usage?.request_count || 0) >= dailyLimit) return err("به سقف روزانه استفاده از مغز هوشمند رسیدی. فردا دوباره امتحان کن.",429);
-    await env.DB.prepare("INSERT INTO ai_usage(user_id,usage_day,request_count,input_chars) VALUES (?,?,1,?) ON CONFLICT(user_id,usage_day) DO UPDATE SET request_count=request_count+1,input_chars=input_chars+excluded.input_chars,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')").bind(user.id,day,prompt.length).run();
+    const reservation = await env.DB.prepare("INSERT INTO ai_usage(user_id,usage_day,request_count,input_chars) VALUES (?,?,1,?) ON CONFLICT(user_id,usage_day) DO UPDATE SET request_count=request_count+1,input_chars=input_chars+excluded.input_chars,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE ai_usage.request_count < ?").bind(user.id,day,prompt.length,dailyLimit).run();
+    if (!reservation.meta.changes) return err("به سقف روزانه استفاده از مغز هوشمند رسیدی. فردا دوباره امتحان کن.",429);
     const model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
     const result = await env.AI.run(model, {
       messages: [
