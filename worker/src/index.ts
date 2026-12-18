@@ -71,7 +71,7 @@ async function verifyTelegramInitData(initData: string, botToken: string): Promi
     .sort(([a], [b]) => a.localeCompare(b));
   const dataCheckString = entries.map(([key, value]) => `${key}=${value}`).join("\n");
 
-  const secretKey = await hmac(new TextEncoder().encode("WebAppData"), botToken);
+  const secretKey = await hmac(new TextEncoder().encode(botToken), "WebAppData");
   const expected = toHex(await hmac(secretKey, dataCheckString));
   const actualBytes = new Uint8Array(expected.length / 2);
   const suppliedBytes = new Uint8Array(hashes[0].length / 2);
@@ -96,6 +96,7 @@ async function verifyTelegramInitData(initData: string, botToken: string): Promi
 }
 
 async function authenticate(request: Request, env: Env): Promise<AuthenticatedUser | Response> {
+  if (!env.BOT_TOKEN || !env.ADMIN_TELEGRAM_ID) return json({ error: "تنظیمات محرمانه سرویس کامل نیست." }, 503);
   const initData = request.headers.get("X-Telegram-Init-Data");
   if (!initData) return json({ error: "احراز هویت تلگرام ارسال نشده است." }, 401);
 
@@ -113,8 +114,9 @@ async function authenticate(request: Request, env: Env): Promise<AuthenticatedUs
        ON CONFLICT(telegram_user_id) DO UPDATE SET
          telegram_username = excluded.telegram_username,
          display_name = excluded.display_name,
+         role = CASE WHEN excluded.telegram_user_id = ? THEN 'admin' ELSE users.role END,
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
-    ).bind(userId, telegramId, telegramUser.username ?? null, displayName, telegramId, env.ADMIN_TELEGRAM_ID),
+    ).bind(userId, telegramId, telegramUser.username ?? null, displayName, telegramId, env.ADMIN_TELEGRAM_ID, env.ADMIN_TELEGRAM_ID),
     env.DB.prepare(
       "INSERT OR IGNORE INTO wallet_accounts (user_id, balance_toman) VALUES (?, 0)",
     ).bind(userId),
