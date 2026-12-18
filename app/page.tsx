@@ -85,21 +85,35 @@ export default function Home() {
   useEffect(()=>{
     let cancelled=false;
     const connect=async()=>{
-      const webApp=window.Telegram?.WebApp;
-      if(!webApp?.initData){if(!cancelled)setAuth("missing");return;}
-      webApp.ready();webApp.expand();
-      if(cancelled)return;
-      setInitData(webApp.initData);
       try{
-        const response=await fetch(API+"/api/auth/telegram",{method:"POST",headers:{"content-type":"application/json","X-Telegram-Init-Data":webApp.initData},body:"{}"});
-        const data=await response.json();
+        // Telegram's WebApp script can initialize after the page hydrates.
+        // Wait briefly for a real initData payload instead of failing after one read.
+        let telegramInitData="";
+        const deadline=Date.now()+8000;
+        while(!cancelled&&Date.now()<deadline){
+          const webApp=window.Telegram?.WebApp;
+          if(webApp){
+            webApp.ready();
+            webApp.expand();
+            if(typeof webApp.initData==="string"&&webApp.initData.trim()){
+              telegramInitData=webApp.initData;
+              break;
+            }
+          }
+          await new Promise(resolve=>window.setTimeout(resolve,200));
+        }
+        if(cancelled)return;
+        if(!telegramInitData){setAuth("missing");return;}
+        setInitData(telegramInitData);
+        const response=await fetch(API+"/api/auth/telegram",{method:"POST",headers:{"content-type":"application/json","X-Telegram-Init-Data":telegramInitData},body:"{}"});
+        const data=await response.json().catch(()=>({}));
         if(!response.ok)throw new Error(data.error||"ورود انجام نشد.");
         if(cancelled)return;
         setUser(data.user);setAuth("ready");
       }catch(e){if(!cancelled){setError(e instanceof Error?e.message:"خطای اتصال");setAuth("error");}}
     };
-    const timer=window.setTimeout(connect,250);
-    return()=>{cancelled=true;window.clearTimeout(timer);};
+    connect();
+    return()=>{cancelled=true;};
   },[]);
 
   useEffect(()=>{if(auth==="ready"&&initData){loadCore().catch(e=>setError(e instanceof Error?e.message:"خطا در دریافت اطلاعات"));}},[auth,initData,loadCore]);
