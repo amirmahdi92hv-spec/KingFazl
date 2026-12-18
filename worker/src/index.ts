@@ -143,7 +143,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const u = await authenticate(request, env); if (isResponse(u)) return u;
     return json({ ok: true, user: u });
   }
-  const protectedPrefixes = ["/api/pricing", "/api/me", "/api/projects", "/api/wallet", "/api/topups", "/api/orders", "/api/notifications", "/api/support", "/api/admin"];
+  const protectedPrefixes = ["/api/ai", "/api/pricing", "/api/me", "/api/projects", "/api/wallet", "/api/topups", "/api/orders", "/api/notifications", "/api/support", "/api/admin"];
   if (!protectedPrefixes.some(x => path === x || path.startsWith(x + "/"))) return err("مسیر پیدا نشد.", 404);
   const user = await authenticate(request, env); if (isResponse(user)) return user;
 
