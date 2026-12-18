@@ -250,7 +250,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     } catch (e) { if (String(e).includes("project_limit_reached")) return err("سقف سه پروژه فعال پر شده است.",409); throw e; }
     return json({ ok:true, project:{id,title,project_type:type,tier,status:"draft"} },201);
   }
-  const projectMatch = path.match(/^\/api\/projects\/([a-f0-9-]+)$/i);
+  const projectMatch = path.match(/^\/api\/projects\/([a-f0-9-]+)(?:\/(?:generate|artifact))?$/i);
 
   if (projectMatch && request.method === "POST" && path.endsWith("/generate")) {
     const projectId = projectMatch[1];
