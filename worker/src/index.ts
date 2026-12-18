@@ -7,217 +7,342 @@ interface Env {
   FRONTEND_ORIGIN?: string;
 }
 
-type TelegramUser = {
-  id: number;
-  first_name?: string;
-  last_name?: string;
-  username?: string;
-};
-
-type AuthenticatedUser = {
-  id: string;
-  telegram_user_id: string;
-  telegram_username: string | null;
-  display_name: string;
-  role: "user" | "admin" | "support";
+type TelegramUser = { id: number; first_name?: string; last_name?: string; username?: string };
+type User = {
+  id: string; telegram_user_id: string; telegram_username: string | null;
+  display_name: string; role: "user" | "admin" | "support";
   status: "active" | "suspended" | "deleted";
 };
 
 const json = (data: unknown, status = 200, headers: HeadersInit = {}) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8", ...headers },
-  });
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers } });
+const nowIso = () => new Date().toISOString();
+const uuid = () => crypto.randomUUID();
+const isResponse = (v: User | Response): v is Response => v instanceof Response;
+const err = (message: string, status = 400) => json({ error: message }, status);
 
 function corsHeaders(request: Request, env: Env): Headers {
-  const headers = new Headers({ "Vary": "Origin" });
+  const h = new Headers({ Vary: "Origin" });
   const origin = request.headers.get("Origin");
   if (origin && env.FRONTEND_ORIGIN && origin === env.FRONTEND_ORIGIN) {
-    headers.set("Access-Control-Allow-Origin", origin);
-    headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    headers.set("Access-Control-Allow-Headers", "Content-Type, X-Telegram-Init-Data");
-    headers.set("Access-Control-Max-Age", "86400");
+    h.set("Access-Control-Allow-Origin", origin);
+    h.set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
+    h.set("Access-Control-Allow-Headers", "Content-Type, X-Telegram-Init-Data");
+    h.set("Access-Control-Max-Age", "86400");
   }
-  return headers;
+  return h;
 }
-
 async function hmac(key: ArrayBuffer | Uint8Array, value: string): Promise<ArrayBuffer> {
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw",
-    key instanceof Uint8Array ? key : new Uint8Array(key),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  return crypto.subtle.sign("HMAC", cryptoKey, new TextEncoder().encode(value));
+  const k = await crypto.subtle.importKey("raw", key instanceof Uint8Array ? key : new Uint8Array(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return crypto.subtle.sign("HMAC", k, new TextEncoder().encode(value));
 }
+const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, "0")).join("");
 
-function toHex(buffer: ArrayBuffer): string {
-  return Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-async function verifyTelegramInitData(initData: string, botToken: string): Promise<TelegramUser | null> {
-  if (!initData || initData.length > 12_000) return null;
-  const params = new URLSearchParams(initData);
-  const hashes = params.getAll("hash");
+async function verifyInitData(initData: string, token: string): Promise<TelegramUser | null> {
+  if (!initData || initData.length > 12000) return null;
+  const p = new URLSearchParams(initData), hashes = p.getAll("hash");
   if (hashes.length !== 1 || !/^[a-f0-9]{64}$/i.test(hashes[0])) return null;
-
-  const authDate = Number(params.get("auth_date"));
-  const now = Math.floor(Date.now() / 1000);
-  if (!Number.isInteger(authDate) || authDate > now + 60 || now - authDate > 86_400) return null;
-
-  const entries = Array.from(params.entries())
-    .filter(([key]) => key !== "hash")
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const dataCheckString = entries.map(([key, value]) => `${key}=${value}`).join("\n");
-
-  const secretKey = await hmac(new TextEncoder().encode("WebAppData"), botToken);
-  const expected = toHex(await hmac(secretKey, dataCheckString));
-  const actualBytes = new Uint8Array(expected.length / 2);
-  const suppliedBytes = new Uint8Array(hashes[0].length / 2);
-  for (let i = 0; i < actualBytes.length; i++) {
-    actualBytes[i] = Number.parseInt(expected.slice(i * 2, i * 2 + 2), 16);
-    suppliedBytes[i] = Number.parseInt(hashes[0].slice(i * 2, i * 2 + 2), 16);
-  }
-  if (actualBytes.length !== suppliedBytes.length || !crypto.subtle) return null;
-  let diff = 0;
-  for (let i = 0; i < actualBytes.length; i++) diff |= actualBytes[i] ^ suppliedBytes[i];
+  const authDate = Number(p.get("auth_date")), now = Math.floor(Date.now() / 1000);
+  if (!Number.isInteger(authDate) || authDate > now + 60 || now - authDate > 86400) return null;
+  const data = Array.from(p.entries()).filter(([k]) => k !== "hash")
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([k, v]) => k + "=" + v).join("\n");
+  const secret = await hmac(new TextEncoder().encode("WebAppData"), token);
+  const expected = hex(await hmac(secret, data)).toLowerCase(), supplied = hashes[0].toLowerCase();
+  let diff = expected.length ^ supplied.length;
+  for (let i = 0; i < Math.min(expected.length, supplied.length); i++) diff |= expected.charCodeAt(i) ^ supplied.charCodeAt(i);
   if (diff !== 0) return null;
-
   try {
-    const rawUser = params.get("user");
-    if (!rawUser) return null;
-    const user = JSON.parse(rawUser) as TelegramUser;
-    if (!Number.isSafeInteger(user.id) || user.id <= 0) return null;
-    return user;
-  } catch {
-    return null;
-  }
+    const raw = p.get("user"); if (!raw) return null;
+    const user = JSON.parse(raw) as TelegramUser;
+    return Number.isSafeInteger(user.id) && user.id > 0 ? user : null;
+  } catch { return null; }
 }
 
-async function authenticate(request: Request, env: Env): Promise<AuthenticatedUser | Response> {
-  if (!env.BOT_TOKEN || !env.ADMIN_TELEGRAM_ID) return json({ error: "تنظیمات محرمانه سرویس کامل نیست." }, 503);
+async function authenticate(request: Request, env: Env): Promise<User | Response> {
+  if (!env.BOT_TOKEN || !env.ADMIN_TELEGRAM_ID) return err("تنظیمات محرمانه سرویس کامل نیست.", 503);
   const initData = request.headers.get("X-Telegram-Init-Data");
-  if (!initData) return json({ error: "احراز هویت تلگرام ارسال نشده است." }, 401);
-
-  const telegramUser = await verifyTelegramInitData(initData, env.BOT_TOKEN);
-  if (!telegramUser) return json({ error: "اطلاعات ورود تلگرام نامعتبر یا منقضی شده است." }, 401);
-
-  const telegramId = String(telegramUser.id);
-  const userId = `tg_${telegramId}`;
-  const displayName = [telegramUser.first_name, telegramUser.last_name].filter(Boolean).join(" ").slice(0, 100);
-
+  if (!initData) return err("احراز هویت تلگرام ارسال نشده است.", 401);
+  const tg = await verifyInitData(initData, env.BOT_TOKEN);
+  if (!tg) return err("اطلاعات ورود تلگرام نامعتبر یا منقضی شده است.", 401);
+  const tid = String(tg.id), id = "tg_" + tid;
+  const name = [tg.first_name, tg.last_name].filter(Boolean).join(" ").slice(0, 100) || "کاربر";
   await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO users (id, telegram_user_id, telegram_username, display_name, role)
-       VALUES (?, ?, ?, ?, CASE WHEN ? = ? THEN 'admin' ELSE 'user' END)
-       ON CONFLICT(telegram_user_id) DO UPDATE SET
-         telegram_username = excluded.telegram_username,
-         display_name = excluded.display_name,
-         role = CASE WHEN excluded.telegram_user_id = ? THEN 'admin' ELSE users.role END,
-         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
-    ).bind(userId, telegramId, telegramUser.username ?? null, displayName, telegramId, env.ADMIN_TELEGRAM_ID, env.ADMIN_TELEGRAM_ID),
-    env.DB.prepare(
-      "INSERT OR IGNORE INTO wallet_accounts (user_id, balance_toman) VALUES (?, 0)",
-    ).bind(userId),
+    env.DB.prepare("INSERT INTO users (id,telegram_user_id,telegram_username,display_name,role) VALUES (?,?,?,?,CASE WHEN ?=? THEN 'admin' ELSE 'user' END) ON CONFLICT(telegram_user_id) DO UPDATE SET telegram_username=excluded.telegram_username,display_name=excluded.display_name,role=CASE WHEN excluded.telegram_user_id=? THEN 'admin' ELSE users.role END,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+      .bind(id, tid, tg.username ?? null, name, tid, env.ADMIN_TELEGRAM_ID, env.ADMIN_TELEGRAM_ID),
+    env.DB.prepare("INSERT OR IGNORE INTO wallet_accounts(user_id,balance_toman) VALUES (?,0)").bind(id),
+    env.DB.prepare("INSERT OR IGNORE INTO user_limits(user_id) VALUES (?)").bind(id),
   ]);
-
-  const user = await env.DB.prepare(
-    "SELECT id, telegram_user_id, telegram_username, display_name, role, status FROM users WHERE telegram_user_id = ?",
-  ).bind(telegramId).first<AuthenticatedUser>();
-
-  if (!user || user.status !== "active") return json({ error: "حساب کاربری فعال نیست." }, 403);
+  const user = await env.DB.prepare("SELECT id,telegram_user_id,telegram_username,display_name,role,status FROM users WHERE telegram_user_id=?").bind(tid).first<User>();
+  if (!user || user.status !== "active") return err("حساب کاربری فعال نیست.", 403);
   return user;
 }
-
-function isResponse(value: AuthenticatedUser | Response): value is Response {
-  return value instanceof Response;
+async function admin(user: User) { return user.role === "admin"; }
+async function audit(env: Env, actor: string, action: string, type: string, entity: string | null, meta: unknown = {}) {
+  await env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,entity_type,entity_id,metadata_json) VALUES (?,?,?,?,?,?)")
+    .bind(uuid(), actor, action, type, entity, JSON.stringify(meta)).run();
 }
+async function bodyJson(request: Request): Promise<Record<string, unknown> | null> {
+  const len = Number(request.headers.get("content-length") || 0);
+  if (len > 1_048_576) return null;
+  const b = await request.json().catch(() => null);
+  return b && typeof b === "object" && !Array.isArray(b) ? b as Record<string, unknown> : null;
+}
+const textField = (v: unknown, max: number) => typeof v === "string" ? v.trim().slice(0, max) : "";
+const intField = (v: unknown, min: number, max: number) => Number.isSafeInteger(v) && Number(v) >= min && Number(v) <= max ? Number(v) : null;
 
 async function handle(request: Request, env: Env): Promise<Response> {
-  const url = new URL(request.url);
+  const url = new URL(request.url), path = url.pathname;
   if (request.method === "OPTIONS") {
-    const headers = corsHeaders(request, env);
-    if (request.headers.get("Origin") && !headers.has("Access-Control-Allow-Origin")) {
-      return json({ error: "مبدأ درخواست مجاز نیست." }, 403);
-    }
-    return new Response(null, { status: 204, headers });
+    const h = corsHeaders(request, env);
+    return request.headers.get("Origin") && !h.has("Access-Control-Allow-Origin") ? err("مبدأ درخواست مجاز نیست.", 403) : new Response(null, { status: 204, headers: h });
+  }
+  if (request.method === "GET" && path === "/health") {
+    const db = await env.DB.prepare("SELECT 1 AS ok").first<{ok:number}>().catch(() => null);
+    return json({ ok: !!db, service: "kingfazl-platform-api", database: !!db, time: nowIso() }, db ? 200 : 503);
+  }
+  const origin = request.headers.get("Origin");
+  if (origin && env.FRONTEND_ORIGIN && origin !== env.FRONTEND_ORIGIN) return err("مبدأ درخواست مجاز نیست.", 403);
+
+  if (request.method === "POST" && path === "/api/auth/telegram") {
+    const u = await authenticate(request, env); if (isResponse(u)) return u;
+    return json({ ok: true, user: u });
+  }
+  const protectedPrefixes = ["/api/me", "/api/projects", "/api/wallet", "/api/topups", "/api/orders", "/api/notifications", "/api/support", "/api/admin"];
+  if (!protectedPrefixes.some(x => path === x || path.startsWith(x + "/"))) return err("مسیر پیدا نشد.", 404);
+  const user = await authenticate(request, env); if (isResponse(user)) return user;
+
+  if (request.method === "GET" && path === "/api/me") {
+    const wallet = await env.DB.prepare("SELECT balance_toman FROM wallet_accounts WHERE user_id=?").bind(user.id).first();
+    const limits = await env.DB.prepare("SELECT max_projects,max_active_builds,storage_bytes FROM user_limits WHERE user_id=?").bind(user.id).first();
+    return json({ user, wallet, limits });
   }
 
-  if (request.method === "GET" && url.pathname === "/health") {
-    return json({ ok: true, service: "kingfazl-platform-api" });
+  if (path === "/api/projects" && request.method === "GET") {
+    const r = await env.DB.prepare("SELECT id,title,project_type,tier,status,preview_url,preview_expires_at,created_at,updated_at FROM projects WHERE user_id=? AND status<>'archived' ORDER BY created_at DESC LIMIT 50").bind(user.id).all();
+    return json({ projects: r.results });
   }
-
-  if (request.headers.get("Origin") && env.FRONTEND_ORIGIN && request.headers.get("Origin") !== env.FRONTEND_ORIGIN) {
-    return json({ error: "مبدأ درخواست مجاز نیست." }, 403);
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/auth/telegram") {
-    const user = await authenticate(request, env);
-    if (isResponse(user)) return user;
-    return json({ ok: true, user });
-  }
-
-  if (request.method === "GET" && url.pathname === "/api/me") {
-    const user = await authenticate(request, env);
-    if (isResponse(user)) return user;
-    return json({ user });
-  }
-
-  if (url.pathname === "/api/projects" && request.method === "GET") {
-    const user = await authenticate(request, env);
-    if (isResponse(user)) return user;
-    const result = await env.DB.prepare(
-      "SELECT id, title, project_type, tier, status, preview_url, preview_expires_at, created_at, updated_at FROM projects WHERE user_id = ? AND status <> 'archived' ORDER BY created_at DESC LIMIT 50",
-    ).bind(user.id).all();
-    return json({ projects: result.results });
-  }
-
-  if (url.pathname === "/api/projects" && request.method === "POST") {
-    const user = await authenticate(request, env);
-    if (isResponse(user)) return user;
-    const body = await request.json().catch(() => null) as { title?: unknown; project_type?: unknown; tier?: unknown } | null;
-    const title = typeof body?.title === "string" ? body.title.trim().slice(0, 80) : "";
-    const allowedTypes = ["website", "store", "telegram_bot", "mini_app", "mobile_app", "ai_agent", "api", "other"];
-    const projectType = typeof body?.project_type === "string" && allowedTypes.includes(body.project_type)
-      ? body.project_type
-      : "";
-    const tier = body?.tier === "KF2" || body?.tier === "KF3" ? body.tier : "KF1";
-    if (!title || !projectType) return json({ error: "عنوان و نوع پروژه معتبر لازم است." }, 400);
-
-    const count = await env.DB.prepare(
-      "SELECT COUNT(*) AS total FROM projects WHERE user_id = ? AND status <> 'archived'",
-    ).bind(user.id).first<{ total: number }>();
-    if ((count?.total ?? 0) >= 3) return json({ error: "سقف سه پروژه فعال پر شده است." }, 409);
-
-    const id = crypto.randomUUID();
+  if (path === "/api/projects" && request.method === "POST") {
+    const b = await bodyJson(request); if (!b) return err("درخواست نامعتبر است.");
+    const title = textField(b.title, 80), types = ["website","store","telegram_bot","mini_app","mobile_app","ai_agent","api","other"];
+    const type = textField(b.project_type, 30), tier = ["KF1","KF2","KF3"].includes(String(b.tier)) ? String(b.tier) : "KF1";
+    if (!title || !types.includes(type)) return err("عنوان و نوع پروژه معتبر لازم است.");
+    const limits = await env.DB.prepare("SELECT max_projects FROM user_limits WHERE user_id=?").bind(user.id).first<{max_projects:number}>();
+    const count = await env.DB.prepare("SELECT COUNT(*) AS total FROM projects WHERE user_id=? AND status<>'archived'").bind(user.id).first<{total:number}>();
+    if ((count?.total ?? 0) >= (limits?.max_projects ?? 3)) return err("سقف پروژه‌های حساب پر شده است.", 409);
+    const id = uuid();
     try {
-      await env.DB.prepare(
-        "INSERT INTO projects (id, user_id, title, project_type, tier, status) VALUES (?, ?, ?, ?, ?, 'draft')",
-      ).bind(id, user.id, title, projectType, tier).run();
-    } catch (error) {
-      if (error instanceof Error && error.message.includes("project_limit_reached")) {
-        return json({ error: "سقف سه پروژه فعال پر شده است." }, 409);
-      }
-      throw error;
-    }
-
-    return json({ ok: true, project: { id, title, project_type: projectType, tier, status: "draft" } }, 201);
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO projects(id,user_id,title,project_type,tier,status) VALUES (?,?,?,?,?,'draft')").bind(id,user.id,title,type,tier),
+        env.DB.prepare("INSERT INTO project_events(id,project_id,actor_user_id,event_type) VALUES (?,?,?,'created')").bind(uuid(),id,user.id),
+        env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,entity_type,entity_id) VALUES (?,?,?,'project',?)").bind(uuid(),user.id,"project.created",id),
+      ]);
+    } catch (e) { if (String(e).includes("project_limit_reached")) return err("سقف سه پروژه فعال پر شده است.",409); throw e; }
+    return json({ ok:true, project:{id,title,project_type:type,tier,status:"draft"} },201);
+  }
+  const projectMatch = path.match(/^\/api\/projects\/([a-f0-9-]+)$/i);
+  if (projectMatch && request.method === "GET") {
+    const p = await env.DB.prepare("SELECT id,title,project_type,tier,status,preview_url,preview_expires_at,created_at,updated_at FROM projects WHERE id=? AND user_id=?").bind(projectMatch[1],user.id).first();
+    return p ? json({project:p}) : err("پروژه پیدا نشد.",404);
+  }
+  if (projectMatch && request.method === "PATCH") {
+    const b = await bodyJson(request); if (!b) return err("درخواست نامعتبر است.");
+    const status = textField(b.status,20);
+    if (status !== "archived") return err("فقط بایگانی پروژه مجاز است.");
+    const r = await env.DB.prepare("UPDATE projects SET status='archived',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND user_id=? AND status<>'building'").bind(projectMatch[1],user.id).run();
+    if (!r.meta.changes) return err("پروژه پیدا نشد یا در حال ساخت است.",409);
+    await audit(env,user.id,"project.archived","project",projectMatch[1]);
+    return json({ok:true});
   }
 
-  return json({ error: "مسیر پیدا نشد." }, 404);
+  if (path === "/api/wallet" && request.method === "GET") {
+    const a = await env.DB.prepare("SELECT balance_toman,updated_at FROM wallet_accounts WHERE user_id=?").bind(user.id).first();
+    const tx = await env.DB.prepare("SELECT id,amount_toman,kind,status,note,created_at FROM wallet_transactions WHERE user_id=? ORDER BY created_at DESC LIMIT 30").bind(user.id).all();
+    return json({wallet:a,transactions:tx.results});
+  }
+  if (path === "/api/topups" && request.method === "GET") {
+    const r = await env.DB.prepare("SELECT id,amount_toman,status,review_note,submitted_at,reviewed_at FROM topup_requests WHERE user_id=? ORDER BY submitted_at DESC LIMIT 30").bind(user.id).all();
+    return json({requests:r.results});
+  }
+  if (path === "/api/topups" && request.method === "POST") {
+    const b=await bodyJson(request); if(!b) return err("درخواست نامعتبر است.");
+    const amount=intField(b.amount_toman,10000,500000000); if(amount===null) return err("مبلغ باید بین ۱۰ هزار تا ۵۰۰ میلیون تومان باشد.");
+    const id=uuid();
+    await env.DB.prepare("INSERT INTO topup_requests(id,user_id,amount_toman,status) VALUES (?,?,?,'submitted')").bind(id,user.id,amount).run();
+    await audit(env,user.id,"topup.submitted","topup",id,{amount_toman:amount});
+    return json({ok:true,request:{id,amount_toman:amount,status:"submitted"}},201);
+  }
+
+  if (path === "/api/orders" && request.method === "GET") {
+    const r=await env.DB.prepare("SELECT id,project_id,tier,amount_toman,status,created_at,updated_at FROM orders WHERE user_id=? ORDER BY created_at DESC LIMIT 30").bind(user.id).all();
+    return json({orders:r.results});
+  }
+  if (path === "/api/orders" && request.method === "POST") {
+    const b=await bodyJson(request); if(!b) return err("درخواست نامعتبر است.");
+    const tier=textField(b.tier,3); if(!["KF1","KF2","KF3"].includes(tier)) return err("پلن معتبر نیست.");
+    const settings=await env.DB.prepare("SELECT value_json FROM app_settings WHERE key='pricing'").first<{value_json:string}>();
+    const prices=JSON.parse(settings?.value_json || '{"KF1":0,"KF2":0,"KF3":0}');
+    const amount=intField(prices[tier],0,2000000000);
+    if(amount===null || amount<=0) return err("قیمت این پلن هنوز توسط مدیر تنظیم نشده است.",409);
+    const projectId=textField(b.project_id,64) || null;
+    if(projectId){
+      const p=await env.DB.prepare("SELECT id FROM projects WHERE id=? AND user_id=?").bind(projectId,user.id).first();
+      if(!p) return err("پروژه متعلق به این حساب نیست.",404);
+    }
+    const id=uuid(), key=textField(b.idempotency_key,100) || uuid();
+    await env.DB.prepare("INSERT INTO orders(id,user_id,project_id,tier,amount_toman,status,idempotency_key) VALUES (?,?,?,?,?,'pending',?)").bind(id,user.id,projectId,tier,amount,key).run();
+    await audit(env,user.id,"order.created","order",id,{tier,amount_toman:amount});
+    return json({ok:true,order:{id,tier,amount_toman:amount,status:"pending"}},201);
+  }
+  const payMatch=path.match(/^\/api\/orders\/([a-f0-9-]+)\/pay$/i);
+  if(payMatch && request.method==="POST"){
+    const order=await env.DB.prepare("SELECT id,tier,amount_toman,status FROM orders WHERE id=? AND user_id=?").bind(payMatch[1],user.id).first<{id:string;tier:string;amount_toman:number;status:string}>();
+    if(!order) return err("سفارش پیدا نشد.",404);
+    if(order.status==="paid") return err("این سفارش قبلاً پرداخت شده است.",409);
+    if(order.status!=="pending") return err("وضعیت سفارش قابل پرداخت نیست.",409);
+    const txid=uuid(), idem="order:"+order.id;
+    try {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE wallet_accounts SET balance_toman=balance_toman-?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND balance_toman>=?").bind(order.amount_toman,user.id,order.amount_toman),
+        env.DB.prepare("INSERT INTO wallet_transactions(id,user_id,amount_toman,kind,status,reference_type,reference_id,idempotency_key,note) SELECT ?,?,?,'purchase','posted','order',?,?, 'پرداخت سفارش' WHERE changes()=1").bind(txid,user.id,-order.amount_toman,order.id,idem),
+        env.DB.prepare("UPDATE orders SET status='paid',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status='pending' AND EXISTS(SELECT 1 FROM wallet_transactions WHERE idempotency_key=? AND status='posted')").bind(order.id,idem),
+      ]);
+    } catch { return err("پرداخت انجام نشد؛ موجودی یا وضعیت سفارش را بررسی کنید.",409); }
+    const updated=await env.DB.prepare("SELECT status FROM orders WHERE id=?").bind(order.id).first<{status:string}>();
+    if(updated?.status!=="paid") return err("موجودی کیف پول کافی نیست.",409);
+    await audit(env,user.id,"order.paid","order",order.id,{amount_toman:order.amount_toman});
+    return json({ok:true,status:"paid"});
+  }
+
+  if (path === "/api/notifications" && request.method === "GET") {
+    const r=await env.DB.prepare("SELECT id,title,body,kind,read_at,created_at FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 50").bind(user.id).all();
+    return json({notifications:r.results});
+  }
+  const readMatch=path.match(/^\/api\/notifications\/([a-f0-9-]+)\/read$/i);
+  if(readMatch && request.method==="POST"){
+    await env.DB.prepare("UPDATE notifications SET read_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND user_id=?").bind(readMatch[1],user.id).run();
+    return json({ok:true});
+  }
+
+  if(path==="/api/support" && request.method==="GET"){
+    const r=await env.DB.prepare("SELECT id,subject,status,priority,created_at,updated_at FROM support_tickets WHERE user_id=? ORDER BY updated_at DESC LIMIT 30").bind(user.id).all();
+    return json({tickets:r.results});
+  }
+  if(path==="/api/support" && request.method==="POST"){
+    const b=await bodyJson(request); if(!b) return err("درخواست نامعتبر است.");
+    const subject=textField(b.subject,120), message=textField(b.message,4000);
+    if(subject.length<4 || message.length<2) return err("عنوان و متن پیام پشتیبانی لازم است.");
+    const id=uuid();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO support_tickets(id,user_id,subject) VALUES (?,?,?)").bind(id,user.id,subject),
+      env.DB.prepare("INSERT INTO support_messages(id,ticket_id,sender_user_id,body) VALUES (?,?,?,?)").bind(uuid(),id,user.id,message),
+    ]);
+    await audit(env,user.id,"support.created","ticket",id);
+    return json({ok:true,ticket:{id,subject,status:"open"}},201);
+  }
+  const ticketMatch=path.match(/^\/api\/support\/([a-f0-9-]+)$/i);
+  if(ticketMatch && request.method==="GET"){
+    const ticket=await env.DB.prepare("SELECT id,subject,status,priority,created_at,updated_at FROM support_tickets WHERE id=? AND user_id=?").bind(ticketMatch[1],user.id).first();
+    if(!ticket) return err("درخواست پشتیبانی پیدا نشد.",404);
+    const msgs=await env.DB.prepare("SELECT m.id,m.body,m.created_at,u.display_name,u.role FROM support_messages m JOIN users u ON u.id=m.sender_user_id WHERE m.ticket_id=? ORDER BY m.created_at ASC LIMIT 100").bind(ticketMatch[1]).all();
+    return json({ticket,messages:msgs.results});
+  }
+  if(ticketMatch && request.method==="POST"){
+    const b=await bodyJson(request); if(!b) return err("درخواست نامعتبر است.");
+    const message=textField(b.message,4000); if(message.length<2) return err("متن پیام لازم است.");
+    const exists=await env.DB.prepare("SELECT id FROM support_tickets WHERE id=? AND user_id=? AND status<>'closed'").bind(ticketMatch[1],user.id).first();
+    if(!exists) return err("درخواست پشتیبانی پیدا نشد یا بسته شده است.",404);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO support_messages(id,ticket_id,sender_user_id,body) VALUES (?,?,?,?)").bind(uuid(),ticketMatch[1],user.id,message),
+      env.DB.prepare("UPDATE support_tickets SET status='waiting_support',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").bind(ticketMatch[1]),
+    ]);
+    return json({ok:true},201);
+  }
+
+  if(path.startsWith("/api/admin")){
+    if(!(await admin(user))) return err("دسترسی مدیر لازم است.",403);
+    if(path==="/api/admin/overview" && request.method==="GET"){
+      const [users,projects,topups,orders,builds,wallet]=await Promise.all([
+        env.DB.prepare("SELECT COUNT(*) n FROM users WHERE status='active'").first(),
+        env.DB.prepare("SELECT COUNT(*) n FROM projects WHERE status<>'archived'").first(),
+        env.DB.prepare("SELECT COUNT(*) n FROM topup_requests WHERE status IN ('submitted','under_review')").first(),
+        env.DB.prepare("SELECT COUNT(*) n FROM orders WHERE status='pending'").first(),
+        env.DB.prepare("SELECT COUNT(*) n FROM build_jobs WHERE status IN ('queued','running')").first(),
+        env.DB.prepare("SELECT COALESCE(SUM(balance_toman),0) n FROM wallet_accounts").first(),
+      ]);
+      return json({users,projects,topups,orders,builds,wallet});
+    }
+    if(path==="/api/admin/users" && request.method==="GET"){
+      const q=textField(url.searchParams.get("q"),80);
+      const r=await env.DB.prepare("SELECT id,telegram_user_id,telegram_username,display_name,role,status,created_at FROM users WHERE (?='' OR display_name LIKE '%'||?||'%' OR telegram_user_id LIKE '%'||?||'%') ORDER BY created_at DESC LIMIT 100").bind(q,q,q).all();
+      return json({users:r.results});
+    }
+    if(path==="/api/admin/topups" && request.method==="GET"){
+      const r=await env.DB.prepare("SELECT t.id,t.user_id,u.display_name,u.telegram_user_id,t.amount_toman,t.status,t.receipt_object_key,t.submitted_at FROM topup_requests t JOIN users u ON u.id=t.user_id ORDER BY t.submitted_at DESC LIMIT 100").all();
+      return json({requests:r.results});
+    }
+    const review=path.match(/^\/api\/admin\/topups\/([a-f0-9-]+)\/review$/i);
+    if(review && request.method==="POST"){
+      const b=await bodyJson(request); if(!b) return err("درخواست نامعتبر است.");
+      const decision=textField(b.decision,10), note=textField(b.note,500);
+      if(!["approve","reject"].includes(decision) || b.payment_verified!==true) return err("برای بررسی، تصمیم معتبر و تأیید مستقل واریز الزامی است.");
+      const top=await env.DB.prepare("SELECT id,user_id,amount_toman,status FROM topup_requests WHERE id=?").bind(review[1]).first<{id:string;user_id:string;amount_toman:number;status:string}>();
+      if(!top) return err("درخواست شارژ پیدا نشد.",404);
+      if(!["submitted","under_review"].includes(top.status)) return err("این درخواست قبلاً بررسی شده است.",409);
+      if(decision==="reject"){
+        await env.DB.prepare("UPDATE topup_requests SET status='rejected',reviewed_by=?,review_note=?,reviewed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status IN ('submitted','under_review')").bind(user.id,note,top.id).run();
+      } else {
+        const tx=uuid(), key="topup:"+top.id;
+        try{
+          await env.DB.batch([
+            env.DB.prepare("UPDATE topup_requests SET status='approved',reviewed_by=?,review_note=?,reviewed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),transaction_id=? WHERE id=? AND status IN ('submitted','under_review')").bind(user.id,note,tx,top.id),
+            env.DB.prepare("INSERT INTO wallet_transactions(id,user_id,amount_toman,kind,status,reference_type,reference_id,idempotency_key,note) SELECT ?,?,?,'topup','posted','topup',?,?,? WHERE EXISTS(SELECT 1 FROM topup_requests WHERE id=? AND status='approved' AND transaction_id=?)").bind(tx,top.user_id,top.amount_toman,top.id,key,note,top.id,tx),
+            env.DB.prepare("UPDATE wallet_accounts SET balance_toman=balance_toman+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND EXISTS(SELECT 1 FROM wallet_transactions WHERE id=? AND status='posted')").bind(top.amount_toman,top.user_id,tx),
+          ]);
+        }catch{return err("تأیید شارژ انجام نشد؛ احتمالاً درخواست هم‌زمان بررسی شده است.",409);}
+        const posted=await env.DB.prepare("SELECT id FROM wallet_transactions WHERE id=?").bind(tx).first();
+        if(!posted) return err("تراکنش کیف پول ثبت نشد.",409);
+      }
+      await audit(env,user.id,"topup."+decision,"topup",top.id,{note});
+      await env.DB.prepare("INSERT INTO notifications(id,user_id,title,body,kind) VALUES (?,?,?,?,?)").bind(uuid(),top.user_id,decision==="approve"?"شارژ کیف پول تأیید شد":"درخواست شارژ رد شد",decision==="approve"?"موجودی کیف پول شما افزایش یافت.":(note||"درخواست شارژ تأیید نشد."),"wallet").run();
+      return json({ok:true,status:decision==="approve"?"approved":"rejected"});
+    }
+    if(path==="/api/admin/settings" && request.method==="GET"){
+      const r=await env.DB.prepare("SELECT key,value_json,updated_at FROM app_settings ORDER BY key").all();
+      return json({settings:r.results});
+    }
+    if(path==="/api/admin/settings" && request.method==="PATCH"){
+      const b=await bodyJson(request); if(!b) return err("درخواست نامعتبر است.");
+      const key=textField(b.key,60), value=b.value;
+      const allowed=["platform","pricing","payment","ai","limits"];
+      if(!allowed.includes(key) || value===undefined) return err("تنظیم معتبر نیست.");
+      const encoded=JSON.stringify(value);
+      if(encoded.length>10000) return err("حجم تنظیم بیش از حد است.");
+      await env.DB.prepare("INSERT INTO app_settings(key,value_json,updated_by,updated_at) VALUES (?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind(key,encoded,user.id).run();
+      await audit(env,user.id,"settings.updated","setting",key);
+      return json({ok:true});
+    }
+    if(path==="/api/admin/projects" && request.method==="GET"){
+      const r=await env.DB.prepare("SELECT p.id,p.title,p.project_type,p.tier,p.status,p.created_at,u.display_name,u.telegram_user_id FROM projects p JOIN users u ON u.id=p.user_id ORDER BY p.created_at DESC LIMIT 100").all();
+      return json({projects:r.results});
+    }
+    if(path==="/api/admin/audit" && request.method==="GET"){
+      const r=await env.DB.prepare("SELECT a.id,a.action,a.entity_type,a.entity_id,a.metadata_json,a.created_at,u.display_name FROM audit_logs a LEFT JOIN users u ON u.id=a.actor_user_id ORDER BY a.created_at DESC LIMIT 100").all();
+      return json({events:r.results});
+    }
+    return err("مسیر مدیریتی پیدا نشد.",404);
+  }
+  return err("مسیر پیدا نشد.",404);
 }
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
-      const response = await handle(request, env);
-      const headers = corsHeaders(request, env);
-      const merged = new Headers(response.headers);
-      headers.forEach((value, key) => merged.set(key, value));
-      return new Response(response.body, { status: response.status, statusText: response.statusText, headers: merged });
+      const response=await handle(request,env), h=corsHeaders(request,env), merged=new Headers(response.headers);
+      h.forEach((v,k)=>merged.set(k,v));
+      return new Response(response.body,{status:response.status,statusText:response.statusText,headers:merged});
     } catch {
-      return json({ error: "خطای داخلی سرویس. جزئیات محرمانه ثبت یا نمایش داده نمی‌شود." }, 500, corsHeaders(request, env));
+      return json({error:"خطای داخلی سرویس. جزئیات محرمانه نمایش داده نمی‌شود."},500,corsHeaders(request,env));
     }
   },
 };
