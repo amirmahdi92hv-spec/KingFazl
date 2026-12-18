@@ -143,9 +143,17 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const u = await authenticate(request, env); if (isResponse(u)) return u;
     return json({ ok: true, user: u });
   }
-  const protectedPrefixes = ["/api/me", "/api/projects", "/api/wallet", "/api/topups", "/api/orders", "/api/notifications", "/api/support", "/api/admin"];
+  const protectedPrefixes = ["/api/pricing", "/api/me", "/api/projects", "/api/wallet", "/api/topups", "/api/orders", "/api/notifications", "/api/support", "/api/admin"];
   if (!protectedPrefixes.some(x => path === x || path.startsWith(x + "/"))) return err("مسیر پیدا نشد.", 404);
   const user = await authenticate(request, env); if (isResponse(user)) return user;
+
+
+  if (path === "/api/pricing" && request.method === "GET") {
+    const setting = await env.DB.prepare("SELECT value_json FROM app_settings WHERE key='pricing'").first<{value_json:string}>();
+    let pricing: unknown = { KF1:0, KF2:0, KF3:0, currency:"TOMAN" };
+    try { if (setting?.value_json) pricing = JSON.parse(setting.value_json); } catch {}
+    return json({ pricing });
+  }
 
   if (request.method === "GET" && path === "/api/me") {
     const wallet = await env.DB.prepare("SELECT balance_toman FROM wallet_accounts WHERE user_id=?").bind(user.id).first();
