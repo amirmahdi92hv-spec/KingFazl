@@ -6,8 +6,8 @@
   "workers_dev": true,
   "vars": {
     "ADMIN_TELEGRAM_ID": "6597994703",
-    "FRONTEND_ORIGIN": "https://kingfazl-itglts3ov-footkf.vercel.app",
-    "WEB_APP_URL": "https://kingfazl-itglts3ov-footkf.vercel.app"
+    "FRONTEND_ORIGIN": "https://kingfazl-app-git-kingfazl-platform-foundation-footkf.vercel.app",
+    "WEB_APP_URL": "https://kingfazl-app-git-kingfazl-platform-foundation-footkf.vercel.app"
   },
   "d1_databases": [
     {
