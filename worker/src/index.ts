@@ -156,7 +156,7 @@ function normalizeGeneratedFiles(value: unknown): GeneratedSourceFile[] {
     const path = rawPath.trim().replace(/\\/g, "/");
     if (!path || path.length > 140 || path.startsWith("/") || path.split("/").some(part => !part || part === "." || part === "..")) continue;
     const baseName = path.split("/").pop()!.toLowerCase();
-    if (!/^[a-zA-Z0-9._/-]+$/.test(path) || baseName === ".env" || (baseName.startsWith(".env.") && baseName !== ".env.example") || /(^|\\/)(secrets?|credentials?)(\\/|$)/i.test(path)) continue;
+    if (!/^[a-zA-Z0-9._/-]+$/.test(path) || baseName === ".env" || (baseName.startsWith(".env.") && baseName !== ".env.example") || /(^|\/)(secrets?|credentials?)(\/|$)/i.test(path)) continue;
     if (seen.has(path)) continue;
     const content = rawContent.replace(/\u0000/g, "").slice(0, 60000);
     total += new TextEncoder().encode(content).length;
