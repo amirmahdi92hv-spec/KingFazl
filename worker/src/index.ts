@@ -9,6 +9,11 @@ interface Env {
   FRONTEND_ORIGIN?: string;
   WEB_APP_URL?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
+  OPENAI_API_KEY?: string;
+  OPENAI_API_KEY_2?: string;
+  OPENAI_API_KEY_3?: string;
+  DEEPSEEK_API_KEY?: string;
+  DEEPSEEK_API_KEY_2?: string;
 }
 
 type TelegramUser = { id: number; first_name?: string; last_name?: string; username?: string };
@@ -61,6 +66,45 @@ async function verifyInitData(initData: string, token: string): Promise<Telegram
     const user = JSON.parse(raw) as TelegramUser;
     return Number.isSafeInteger(user.id) && user.id > 0 ? user : null;
   } catch { return null; }
+}
+
+type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
+async function providerChat(env: Env, messages: ChatMessage[], maxTokens: number, temperature: number): Promise<{response:string;model:string}> {
+  const providers = [
+    {name:"openai",base:"https://api.openai.com/v1/chat/completions",model:"gpt-4.1-mini",keys:[env.OPENAI_API_KEY,env.OPENAI_API_KEY_2,env.OPENAI_API_KEY_3].filter(Boolean) as string[]},
+    {name:"deepseek",base:"https://api.deepseek.com/chat/completions",model:"deepseek-chat",keys:[env.DEEPSEEK_API_KEY,env.DEEPSEEK_API_KEY_2].filter(Boolean) as string[]}
+  ];
+  let lastError = "No external AI provider configured";
+  for (const p of providers) {
+    if (!p.keys.length) continue;
+    // A 429 is treated as provider capacity exhaustion; do not rotate sibling account keys.
+    // Backup keys are only tried for invalid/revoked credentials (401/403).
+    let credentialIndex = 0;
+    while (credentialIndex < p.keys.length) {
+      let response: Response;
+      try {
+        response = await fetch(p.base,{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+p.keys[credentialIndex]},body:JSON.stringify({model:p.model,messages,max_tokens:maxTokens,temperature})});
+      } catch (e) { lastError=String(e); break; }
+      if (response.status===401 || response.status===403) {
+        lastError=p.name+" credentials rejected";
+        credentialIndex++;
+        continue;
+      }
+      if (!response.ok) { lastError=p.name+" returned HTTP "+response.status; break; }
+      const data=await response.json().catch(()=>null) as any;
+      const answer=typeof data?.choices?.[0]?.message?.content==="string"?data.choices[0].message.content.trim():"";
+      if (answer) return {response:answer,model:p.name+"/"+p.model};
+      lastError=p.name+" returned an empty response";
+      break;
+    }
+  }
+  if (env.AI) {
+    try {
+      const result=await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast",{messages,max_tokens:maxTokens,temperature}) as {response?:string};
+      if (result?.response?.trim()) return {response:result.response.trim(),model:"cloudflare/llama-3.3-70b"};
+    } catch (e) { lastError=String(e); }
+  }
+  throw new Error(lastError);
 }
 
 async function authenticate(request: Request, env: Env): Promise<User | Response> {
@@ -457,15 +501,11 @@ async function handle(request: Request, env: Env): Promise<Response> {
     try { const cfg = JSON.parse(aiSettings?.value_json || "{}"); if (Number.isInteger(cfg.daily_limit)) dailyLimit = Math.max(1,Math.min(20,cfg.daily_limit)); } catch {}
     const reservation = await env.DB.prepare("INSERT INTO ai_usage(user_id,usage_day,request_count,input_chars) VALUES (?,?,1,?) ON CONFLICT(user_id,usage_day) DO UPDATE SET request_count=request_count+1,input_chars=input_chars+excluded.input_chars,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE ai_usage.request_count < ?").bind(user.id,day,prompt.length,dailyLimit).run();
     if (!reservation.meta.changes) return err("به سقف روزانه استفاده از مغز هوشمند رسیدی. فردا دوباره امتحان کن.",429);
-    const model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-    const result = await env.AI.run(model, {
-      messages: [
-        { role: "system", content: "تو معمار محصول KingFazl هستی. به فارسی روان پاسخ بده. ایده را به خلاصه محصول، مخاطب، قابلیت‌های اصلی، صفحات/ماژول‌ها، فناوری پیشنهادی، مراحل ساخت و ریسک‌ها تبدیل کن. اطلاعات محرمانه یا کلید API درخواست نکن. ادعا نکن که محصول را ساخته یا منتشر کرده‌ای؛ فقط برنامه و مشخصات اجرایی تولید کن. پاسخ ساختاریافته و مختصر باشد." },
-        { role: "user", content: prompt }
-      ],
-      max_tokens: 1400,
-      temperature: 0.35
-    }) as { response?: string };
+    const model = "auto";
+    const result = await providerChat(env,[
+      {role:"system",content:"تو معمار محصول KingFazl هستی. به فارسی روان پاسخ بده. ایده را به خلاصه محصول، مخاطب، قابلیت‌های اصلی، صفحات/ماژول‌ها، فناوری پیشنهادی، مراحل ساخت و ریسک‌ها تبدیل کن. اطلاعات محرمانه یا کلید API درخواست نکن. ادعا نکن که محصول را ساخته یا منتشر کرده‌ای؛ فقط برنامه و مشخصات اجرایی تولید کن. پاسخ ساختاریافته و مختصر باشد."},
+      {role:"user",content:prompt}
+    ],1400,0.35);
     const answer = textField(result?.response, 12000);
     if (!answer) return err("موتور هوش مصنوعی پاسخ معتبری برنگرداند.",502);
     await env.DB.prepare("UPDATE ai_usage SET output_chars=output_chars+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND usage_day=?").bind(answer.length,user.id,day).run();
@@ -531,15 +571,11 @@ async function handle(request: Request, env: Env): Promise<Response> {
     try { const cfg = JSON.parse(aiSettings?.value_json || "{}"); if (Number.isInteger(cfg.daily_limit)) dailyLimit = Math.max(1,Math.min(20,cfg.daily_limit)); } catch {}
     const reservation = await env.DB.prepare("INSERT INTO ai_usage(user_id,usage_day,request_count,input_chars) VALUES (?,?,1,?) ON CONFLICT(user_id,usage_day) DO UPDATE SET request_count=request_count+1,input_chars=input_chars+excluded.input_chars,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE ai_usage.request_count < ?").bind(user.id,day,(project.brief || project.title).length,dailyLimit).run();
     if (!reservation.meta.changes) return err("به سقف روزانه استفاده از هوش مصنوعی رسیدی. فردا دوباره امتحان کن.",429);
-    const model = "@cf/qwen/qwen2.5-coder-32b-instruct";
-    const result = await env.AI.run(model, {
-      messages: [
-        { role: "system", content: "You are a senior frontend engineer building a static product prototype for KingFazl. Output ONLY a complete valid HTML document, no markdown fences, no explanation. Use Persian language and RTL layout. Make it polished, responsive, accessible and detailed. Use embedded CSS only. Do not include JavaScript, script tags, event handlers, forms, iframes, external stylesheets, API calls, trackers, analytics, or network requests. Use CSS-only interactions and local placeholder content. No secrets, no login or real payment collection. Include clear sample/demo labels for any fake data." },
-        { role: "user", content: "Create a complete static HTML prototype for this project. Project title: " + project.title + ". Product type: " + project.project_type + ". User brief: " + (project.brief || "Create an elegant first version with dashboard, responsive navigation and realistic sample content.") + ". Return only the HTML document." }
-      ],
-      max_tokens: 3000,
-      temperature: 0.25
-    }) as { response?: string };
+    const model = "auto";
+    const result = await providerChat(env,[
+      {role:"system",content:"You are a senior frontend engineer building a safe, high-quality static product prototype for KingFazl. Output ONLY a complete valid HTML document, no markdown fences. Use Persian and RTL. Make it polished, responsive, accessible, detailed, and visually distinctive. Use embedded CSS. Never include secrets or real payment collection. Any sample data must be labelled demo."},
+      {role:"user",content:"Create a detailed, production-quality front-end prototype. Project title: "+project.title+". Product type: "+project.project_type+". Full requirements: "+(project.brief||"Create an elegant dashboard with responsive navigation and realistic demo content.")+". Return the complete HTML document."}
+    ],6000,0.2);
     let html = textField(result?.response, 100000).trim();
     html = html.replace(/^\x60{3}(?:html)?\s*/i,"").replace(/\s*\x60{3}$/,"");
     html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,"")
