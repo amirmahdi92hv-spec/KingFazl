@@ -166,6 +166,42 @@ function normalizeGeneratedFiles(value: unknown): GeneratedSourceFile[] {
   return files;
 }
 
+
+function zipProjectFiles(files: GeneratedSourceFile[]): Uint8Array {
+  const enc = new TextEncoder();
+  const join = (parts: Uint8Array[]) => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let offset = 0;
+    for (const part of parts) { out.set(part, offset); offset += part.length; }
+    return out;
+  };
+  const u16 = (n: number) => new Uint8Array([n & 255, (n >>> 8) & 255]);
+  const u32 = (n: number) => new Uint8Array([n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]);
+  const crc32 = (bytes: Uint8Array) => {
+    let crc = 0xffffffff;
+    for (const byte of bytes) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (-(crc & 1) & 0xedb88320);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+  const local: Uint8Array[] = [], central: Uint8Array[] = [];
+  let offset = 0;
+  const now = new Date();
+  const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
+  const dosDate = ((Math.max(1980, now.getFullYear()) - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  for (const file of files) {
+    const name = enc.encode(file.path), data = enc.encode(file.content), crc = crc32(data);
+    const header = join([u32(0x04034b50),u16(20),u16(0x0800),u16(0),u16(dosTime),u16(dosDate),u32(crc),u32(data.length),u32(data.length),u16(name.length),u16(0),name]);
+    local.push(header,data);
+    central.push(join([u32(0x02014b50),u16(20),u16(20),u16(0x0800),u16(0),u16(dosTime),u16(dosDate),u32(crc),u32(data.length),u32(data.length),u16(name.length),u16(0),u16(0),u16(0),u16(0),u32(0),u32(offset),name]));
+    offset += header.length + data.length;
+  }
+  const directory = join(central);
+  const end = join([u32(0x06054b50),u16(0),u16(0),u16(files.length),u16(files.length),u32(directory.length),u32(offset),u16(0)]);
+  return join([...local,directory,end]);
+}
+
 async function telegramSend(env: Env, method: string, payload: Record<string, unknown>): Promise<boolean> {
   if (!env.BOT_TOKEN) return false;
   try {
@@ -582,7 +618,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     } catch (e) { if (String(e).includes("project_limit_reached")) return err("سقف سه پروژه فعال پر شده است.",409); throw e; }
     return json({ ok:true, project:{id,title,project_type:type,tier,status:"draft"} },201);
   }
-  const projectMatch = path.match(/^\/api\/projects\/([a-f0-9-]+)(?:\/(?:generate|artifact|files))?$/i);
+  const projectMatch = path.match(/^\/api\/projects\/([a-f0-9-]+)(?:\/(?:generate|artifact|files|download))?$/i);
 
   if (projectMatch && request.method === "POST" && path.endsWith("/generate")) {
     const projectId = projectMatch[1];
@@ -643,6 +679,24 @@ async function handle(request: Request, env: Env): Promise<Response> {
     ]);
     return json({ok:true,artifact_id:artifactId,source_bundle_id:sourceBundleId,file_count:files.length,files:files.map(f=>({path:f.path,bytes:new TextEncoder().encode(f.content).length})),html,expires_in_hours:72,status:"preview"},201);
   }
+
+  if (projectMatch && request.method === "GET" && path.endsWith("/files")) {
+    const row = await env.DB.prepare("SELECT content_text,expires_at FROM project_artifacts WHERE project_id=? AND user_id=? AND artifact_type='source_bundle' ORDER BY created_at DESC LIMIT 1").bind(projectMatch[1],user.id).first<{content_text:string;expires_at:string}>();
+    if (!row) return err("فایل‌های سورس این پروژه هنوز ساخته نشده‌اند.",404);
+    if (new Date(row.expires_at).getTime() <= Date.now()) return err("مهلت نگهداری فایل‌های پروژه تمام شده است.",410);
+    try { return json({files:normalizeGeneratedFiles(JSON.parse(row.content_text)),expires_at:row.expires_at}); }
+    catch { return err("بسته فایل پروژه قابل خواندن نیست.",500); }
+  }
+  if (projectMatch && request.method === "GET" && path.endsWith("/download")) {
+    const row = await env.DB.prepare("SELECT content_text,expires_at FROM project_artifacts WHERE project_id=? AND user_id=? AND artifact_type='source_bundle' ORDER BY created_at DESC LIMIT 1").bind(projectMatch[1],user.id).first<{content_text:string;expires_at:string}>();
+    if (!row) return err("فایل‌های سورس این پروژه هنوز ساخته نشده‌اند.",404);
+    if (new Date(row.expires_at).getTime() <= Date.now()) return err("مهلت نگهداری فایل‌های پروژه تمام شده است.",410);
+    let files: GeneratedSourceFile[] = [];
+    try { files = normalizeGeneratedFiles(JSON.parse(row.content_text)); } catch {}
+    if (!files.length) return err("بسته فایل پروژه خالی یا نامعتبر است.",500);
+    return new Response(zipProjectFiles(files),{headers:{"content-type":"application/zip","content-disposition":"attachment; filename=kingfazl-project.zip","cache-control":"no-store","x-content-type-options":"nosniff"}});
+  }
+
   if (projectMatch && request.method === "GET" && path.endsWith("/artifact")) {
     const artifact = await env.DB.prepare("SELECT a.id,a.filename,a.content_text,a.expires_at FROM project_artifacts a JOIN projects p ON p.id=a.project_id WHERE a.project_id=? AND a.user_id=? AND p.status NOT IN ('paused','archived') ORDER BY a.created_at DESC LIMIT 1").bind(projectMatch[1],user.id).first<{id:string;filename:string;content_text:string;expires_at:string}>();
     if (!artifact) return err("پیش‌نمایشی برای این پروژه ثبت نشده است.",404);
