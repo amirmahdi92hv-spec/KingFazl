@@ -142,6 +142,29 @@ async function bodyJson(request: Request): Promise<Record<string, unknown> | nul
 }
 const textField = (v: unknown, max: number) => typeof v === "string" ? v.trim().slice(0, max) : "";
 const intField = (v: unknown, min: number, max: number) => Number.isSafeInteger(v) && Number(v) >= min && Number(v) <= max ? Number(v) : null;
+type GeneratedSourceFile = { path: string; content: string };
+function normalizeGeneratedFiles(value: unknown): GeneratedSourceFile[] {
+  if (!Array.isArray(value)) return [];
+  const files: GeneratedSourceFile[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  for (const item of value.slice(0, 40)) {
+    if (!item || typeof item !== "object") continue;
+    const rawPath = (item as any).path;
+    const rawContent = (item as any).content;
+    if (typeof rawPath !== "string" || typeof rawContent !== "string") continue;
+    const path = rawPath.trim().replace(/\\/g, "/");
+    if (!path || path.length > 140 || path.startsWith("/") || path.split("/").some(part => !part || part === "." || part === "..")) continue;
+    if (!/^[a-zA-Z0-9._/-]+$/.test(path) || /(^|\/)\.env(?:\.|$)/i.test(path) || /(^|\/)(secrets?|credentials?)(\/|$)/i.test(path)) continue;
+    if (seen.has(path)) continue;
+    const content = rawContent.replace(/\u0000/g, "").slice(0, 60000);
+    total += new TextEncoder().encode(content).length;
+    if (total > 320000) break;
+    seen.add(path);
+    files.push({ path, content });
+  }
+  return files;
+}
 
 async function telegramSend(env: Env, method: string, payload: Record<string, unknown>): Promise<boolean> {
   if (!env.BOT_TOKEN) return false;
@@ -559,7 +582,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     } catch (e) { if (String(e).includes("project_limit_reached")) return err("سقف سه پروژه فعال پر شده است.",409); throw e; }
     return json({ ok:true, project:{id,title,project_type:type,tier,status:"draft"} },201);
   }
-  const projectMatch = path.match(/^\/api\/projects\/([a-f0-9-]+)(?:\/(?:generate|artifact))?$/i);
+  const projectMatch = path.match(/^\/api\/projects\/([a-f0-9-]+)(?:\/(?:generate|artifact|files))?$/i);
 
   if (projectMatch && request.method === "POST" && path.endsWith("/generate")) {
     const projectId = projectMatch[1];
@@ -576,17 +599,23 @@ async function handle(request: Request, env: Env): Promise<Response> {
     let result: {response:string;model:string};
     try {
       result = await providerChat(env,[
-        {role:"system",content:"You are a senior frontend engineer building a safe, high-quality interactive frontend prototype for KingFazl. Output ONLY a complete valid HTML document, no markdown fences. Use Persian and RTL. Make it polished, responsive, accessible, detailed, and visually distinctive. Use embedded CSS and inline JavaScript for client-side interactions. Forms must work locally with JavaScript and must not submit data to external services. Never include secrets, external network calls, real payment collection, or external scripts. Any sample data must be labelled demo."},
-        {role:"user",content:"Create a detailed, production-quality interactive frontend prototype. Project title: "+project.title+". Product type: "+project.project_type+". Full requirements: "+(project.brief||"Create an elegant dashboard with responsive navigation and realistic demo content.")+". Include functional navigation, buttons, filters, and client-side form interactions appropriate to the project. Return the complete HTML document."}
-      ],6000,0.2);
+        {role:"system",content:"You are KingFazl's senior software architect and full-stack coding agent. Return ONLY valid JSON, no markdown. Schema: {files:[{path,content}],preview_html}. Build a coherent multi-file source project, not a mockup-only answer. Include README.md, package.json when relevant, and all source/config files for a credible runnable starter. Websites, stores and Mini Apps use Vite + React + TypeScript; APIs use TypeScript + Hono; Telegram bots use TypeScript + grammY; AI agents include a provider abstraction with environment-based configuration and a safe mock fallback. Include validation, accessible responsive UI, meaningful Persian RTL UX where appropriate, and .env.example with placeholders only. Never include real secrets, real payment processing, or destructive commands. KingFazl does not execute generated code. Also provide a standalone preview_html with inline CSS/JS and demo-only local interactions; no external scripts, network requests, external form submissions, or payment collection. Limit output to 12-18 useful files and keep files mutually consistent. Label demo integrations clearly."},
+        {role:"user",content:"Build the complete first implementation of this project as a multi-file source repository. Title: "+project.title+". Type: "+project.project_type+". Requirements: "+(project.brief||"Create a polished, useful first version with core flows, clear architecture, and responsive Persian-friendly interface.")+". Include the main user journeys, validation, error/empty/loading states, README setup instructions, and an .env.example containing variable names and placeholder values only. Keep dependencies minimal. Return valid JSON matching the requested schema."}
+      ],9000,0.2);
     } catch {
       await env.DB.prepare("UPDATE ai_usage SET request_count=MAX(0,request_count-1),input_chars=MAX(0,input_chars-?),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND usage_day=?").bind((project.brief || project.title).length,user.id,day).run();
       return err("فعلاً هیچ ارائه‌دهنده هوش مصنوعی پاسخ‌گو نیست؛ سهمیه امروزت کسر نشد. کمی بعد دوباره تلاش کن.",503);
     }
     const model = result.model;
-    let html = textField(result?.response, 100000).trim();
-    html = html.replace(/^\x60{3}(?:html)?\s*/i,"").replace(/\s*\x60{3}$/,"");
-    html = html
+    const raw = result.response.trim().replace(/^\x60{3}(?:json)?\s*/i,"").replace(/\s*\x60{3}$/,"");
+    let payload: any = null;
+    try { payload = JSON.parse(raw); } catch {
+      const first = raw.indexOf("{"), last = raw.lastIndexOf("}");
+      if (first >= 0 && last > first) { try { payload = JSON.parse(raw.slice(first,last+1)); } catch {} }
+    }
+    const files = normalizeGeneratedFiles(payload?.files);
+    let html = typeof payload?.preview_html === "string" ? payload.preview_html : (files.find(file=>file.path.toLowerCase()==="index.html")?.content || "");
+    html = textField(html,100000).trim()
       .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/gi,"")
       .replace(/<(object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,"")
       .replace(/<\/(?:object|embed)\s*>/gi,"")
@@ -596,22 +625,23 @@ async function handle(request: Request, env: Env): Promise<Response> {
       .replace(/\s+(?:href|src|action|formaction)\s*=\s*javascript:[^\s>]*/gi,"")
       .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi,"")
       .replace(/<link\b[^>]*>/gi,"");
-    if (!/^<!doctype html|^<html\b/i.test(html) || html.length < 300 || html.length > 100000) {
+    if (!files.length || !/^<!doctype html|^<html\b/i.test(html) || html.length < 300 || html.length > 100000) {
       await env.DB.prepare("UPDATE ai_usage SET request_count=MAX(0,request_count-1),input_chars=MAX(0,input_chars-?),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND usage_day=?").bind((project.brief || project.title).length,user.id,day).run();
-      return err("خروجی مدل HTML معتبر و قابل پیش‌نمایش نبود؛ سهمیه کسر نشد. دوباره تلاش کن.",502);
+      return err("خروجی چندفایلی کامل یا پیش‌نمایش معتبر نبود؛ سهمیه کسر نشد. دوباره تلاش کن.",502);
     }
     const csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'\">";
     if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, m => m + csp);
     else html = "<!doctype html><html lang=\"fa\" dir=\"rtl\"><head><meta charset=\"utf-8\">" + csp + "</head><body>" + html + "</body></html>";
-    const artifactId = uuid();
+    const artifactId = uuid(), sourceBundleId = uuid();
     await env.DB.batch([
       env.DB.prepare("INSERT INTO project_artifacts(id,project_id,user_id,artifact_type,filename,content_text,expires_at) VALUES (?,?,?,'html_preview','index.html',?,strftime('%Y-%m-%dT%H:%M:%fZ','now','+72 hours'))").bind(artifactId,projectId,user.id,html),
+      env.DB.prepare("INSERT INTO project_artifacts(id,project_id,user_id,artifact_type,filename,content_text,expires_at) VALUES (?,?,?,'source_bundle','source.json',?,strftime('%Y-%m-%dT%H:%M:%fZ','now','+72 hours'))").bind(sourceBundleId,projectId,user.id,JSON.stringify(files)),
       env.DB.prepare("UPDATE projects SET status='preview',source_ref=?,preview_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+72 hours'),preview_url=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND user_id=?").bind(artifactId,new URL("/preview/"+artifactId,request.url).toString(),projectId,user.id),
-      env.DB.prepare("INSERT INTO project_events(id,project_id,actor_user_id,event_type,details_json) VALUES (?,?,?,'preview_generated',?)").bind(uuid(),projectId,user.id,JSON.stringify({artifact_id:artifactId,model})),
-      env.DB.prepare("UPDATE ai_usage SET output_chars=output_chars+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND usage_day=?").bind(html.length,user.id,day),
-      env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,entity_type,entity_id,metadata_json) VALUES (?,?,?,'project',?,?)").bind(uuid(),user.id,"project.preview.generated",projectId,JSON.stringify({artifact_id:artifactId,model}))
+      env.DB.prepare("INSERT INTO project_events(id,project_id,actor_user_id,event_type,details_json) VALUES (?,?,?,'source_generated',?)").bind(uuid(),projectId,user.id,JSON.stringify({artifact_id:artifactId,source_bundle_id:sourceBundleId,file_count:files.length,model})),
+      env.DB.prepare("UPDATE ai_usage SET output_chars=output_chars+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND usage_day=?").bind(html.length+files.reduce((n,f)=>n+f.content.length,0),user.id,day),
+      env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,entity_type,entity_id,metadata_json) VALUES (?,?,?,'project',?,?)").bind(uuid(),user.id,"project.source.generated",projectId,JSON.stringify({artifact_id:artifactId,source_bundle_id:sourceBundleId,file_count:files.length,model}))
     ]);
-    return json({ok:true,artifact_id:artifactId,html,expires_in_hours:72,status:"preview"},201);
+    return json({ok:true,artifact_id:artifactId,source_bundle_id:sourceBundleId,file_count:files.length,files:files.map(f=>({path:f.path,bytes:new TextEncoder().encode(f.content).length})),html,expires_in_hours:72,status:"preview"},201);
   }
   if (projectMatch && request.method === "GET" && path.endsWith("/artifact")) {
     const artifact = await env.DB.prepare("SELECT a.id,a.filename,a.content_text,a.expires_at FROM project_artifacts a JOIN projects p ON p.id=a.project_id WHERE a.project_id=? AND a.user_id=? AND p.status NOT IN ('paused','archived') ORDER BY a.created_at DESC LIMIT 1").bind(projectMatch[1],user.id).first<{id:string;filename:string;content_text:string;expires_at:string}>();
