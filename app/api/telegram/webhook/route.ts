@@ -16,11 +16,13 @@ export async function POST(request: NextRequest) {
   const text = typeof message?.text === "string" ? message.text.trim() : "";
   const chatId = message?.chat?.id;
 
-  if (!chatId || !/^\/start(?:\s|$)/.test(text)) {
+  if (!chatId || !/^\\/start(?:\\s|$)/.test(text)) {
     return NextResponse.json({ ok: true });
   }
 
-  const appUrl = "https://kingfazl-app.vercel.app";
+  // Use the host that received this webhook so preview deployments never
+  // send users to an unrelated or stale production domain.
+  const appUrl = new URL("/", request.url).origin;
   const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST",
     headers: { "content-type": "application/json" },
