@@ -111,12 +111,12 @@ async function sendTelegramText(env: Env, chatId: string | number, text: string)
 }
 async function notifyAdmin(env: Env, text: string): Promise<boolean> {
   const chatId = String(env.ADMIN_TELEGRAM_ID || "").trim();
-  if (!/^\\d+$/.test(chatId)) return false;
+  if (!chatId || !Array.from(chatId).every(ch => ch >= "0" && ch <= "9")) return false;
   return sendTelegramText(env, chatId, text);
 }
 async function notifyAdminReceipt(env: Env, text: string, bytes: ArrayBuffer, contentType: string, filename: string): Promise<boolean> {
   const chatId = String(env.ADMIN_TELEGRAM_ID || "").trim();
-  if (!/^\\d+$/.test(chatId) || !env.BOT_TOKEN) return false;
+  if (!chatId || !Array.from(chatId).every(ch => ch >= "0" && ch <= "9") || !env.BOT_TOKEN) return false;
   const method = contentType.startsWith("image/") ? "sendPhoto" : "sendDocument";
   const field = method === "sendPhoto" ? "photo" : "document";
   try {
@@ -128,7 +128,7 @@ async function notifyAdminReceipt(env: Env, text: string, bytes: ArrayBuffer, co
     const result = await response.json().catch(() => null) as { ok?: boolean } | null;
     if (response.ok && result?.ok === true) return true;
   } catch {}
-  await notifyAdmin(env, text + "\\n⚠️ ارسال فایل در تلگرام ناموفق بود؛ رسید در پنل مدیریت ذخیره شده است.");
+  await notifyAdmin(env, text + "\n⚠️ ارسال فایل در تلگرام ناموفق بود؛ رسید در پنل مدیریت ذخیره شده است.");
   return false;
 }
 
@@ -502,7 +502,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const id=uuid();
     await env.DB.prepare("INSERT INTO topup_requests(id,user_id,amount_toman,status) VALUES (?,?,?,'submitted')").bind(id,user.id,amount).run();
     await audit(env,user.id,"topup.submitted","topup",id,{amount_toman:amount});
-    const adminNotified = await notifyAdmin(env, "💳 درخواست شارژ جدید در KingFazl\\nکاربر: " + user.display_name + "\\nشناسه تلگرام: " + user.telegram_user_id + "\\nمبلغ: " + new Intl.NumberFormat("fa-IR").format(amount) + " تومان\\nشناسه درخواست: " + id);
+    const adminNotified = await notifyAdmin(env, "💳 درخواست شارژ جدید در KingFazl\nکاربر: " + user.display_name + "\nشناسه تلگرام: " + user.telegram_user_id + "\nمبلغ: " + new Intl.NumberFormat("fa-IR").format(amount) + " تومان\nشناسه درخواست: " + id);
     return json({ok:true,admin_notified:adminNotified,request:{id,amount_toman:amount,status:"submitted"}},201);
   }
 
@@ -532,7 +532,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       await env.DB.prepare("UPDATE topup_requests SET receipt_object_key=?,receipt_blob=?,receipt_content_type=? WHERE id=? AND user_id=?").bind(key,bytes,type,topup.id,user.id).run();
     }
     await audit(env,user.id,"topup.receipt_uploaded","topup",topup.id);
-    const receiptMessage = "🧾 رسید پرداخت جدید در KingFazl\\nکاربر: " + user.display_name + "\\nشناسه تلگرام: " + user.telegram_user_id + "\\nشناسه درخواست: " + topup.id;
+    const receiptMessage = "🧾 رسید پرداخت جدید در KingFazl\nکاربر: " + user.display_name + "\nشناسه تلگرام: " + user.telegram_user_id + "\nشناسه درخواست: " + topup.id;
     const adminNotified = await notifyAdminReceipt(env, receiptMessage, bytes, type, "kingfazl-receipt-" + topup.id + "." + ext);
     return json({ok:true,uploaded:true,admin_notified:adminNotified});
   }
@@ -603,7 +603,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       env.DB.prepare("INSERT INTO support_messages(id,ticket_id,sender_user_id,body) VALUES (?,?,?,?)").bind(uuid(),id,user.id,message),
     ]);
     await audit(env,user.id,"support.created","ticket",id);
-    const adminNotified = await notifyAdmin(env, "📩 درخواست پشتیبانی جدید در KingFazl\\nکاربر: " + user.display_name + "\\nشناسه تلگرام: " + user.telegram_user_id + "\\nموضوع: " + subject + "\\nپیام: " + message + "\\nشناسه تیکت: " + id);
+    const adminNotified = await notifyAdmin(env, "📩 درخواست پشتیبانی جدید در KingFazl\nکاربر: " + user.display_name + "\nشناسه تلگرام: " + user.telegram_user_id + "\nموضوع: " + subject + "\nپیام: " + message + "\nشناسه تیکت: " + id);
     return json({ok:true,admin_notified:adminNotified,ticket:{id,subject,status:"open"}},201);
   }
   const ticketMatch=path.match(/^\/api\/support\/([a-f0-9-]+)$/i);
@@ -622,7 +622,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       env.DB.prepare("INSERT INTO support_messages(id,ticket_id,sender_user_id,body) VALUES (?,?,?,?)").bind(uuid(),ticketMatch[1],user.id,message),
       env.DB.prepare("UPDATE support_tickets SET status='waiting_support',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").bind(ticketMatch[1]),
     ]);
-    const adminNotified = await notifyAdmin(env, "📩 پیام جدید پشتیبانی در KingFazl\\nکاربر: " + user.display_name + "\\nشناسه تلگرام: " + user.telegram_user_id + "\\nپیام: " + message + "\\nشناسه تیکت: " + ticketMatch[1]);
+    const adminNotified = await notifyAdmin(env, "📩 پیام جدید پشتیبانی در KingFazl\nکاربر: " + user.display_name + "\nشناسه تلگرام: " + user.telegram_user_id + "\nپیام: " + message + "\nشناسه تیکت: " + ticketMatch[1]);
     return json({ok:true,admin_notified:adminNotified},201);
   }
 
@@ -724,7 +724,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       ]);
       await audit(env,user.id,"support.replied","ticket",ticket.id,{status});
       const recipient = await env.DB.prepare("SELECT telegram_user_id FROM users WHERE id=?").bind(ticket.user_id).first<{telegram_user_id:string}>();
-      const telegramDelivered = recipient ? await sendTelegramText(env, recipient.telegram_user_id, "پاسخ پشتیبانی KingFazl:\\n" + message) : false;
+      const telegramDelivered = recipient ? await sendTelegramText(env, recipient.telegram_user_id, "پاسخ پشتیبانی KingFazl:\n" + message) : false;
       return json({ok:true,telegram_delivered:telegramDelivered});
     }
     const userStatus=path.match(/^\/api\/admin\/users\/([^/]+)\/status$/);
