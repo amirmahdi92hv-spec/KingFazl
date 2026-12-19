@@ -75,29 +75,31 @@ async function verifyInitData(initData: string, token: string): Promise<Telegram
 type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 async function providerChat(env: Env, messages: ChatMessage[], maxTokens: number, temperature: number): Promise<{response:string;model:string}> {
   // Free/low-friction providers are attempted before the optional paid OpenAI API.
-  // A 429 advances to another provider, never to another key on the same account.
+  // Backup credentials are only tried after 401/403, never to bypass a 429 quota.
   const providers = [
-    {name:"deepseek",base:"https://api.deepseek.com/chat/completions",model:"deepseek-v4-flash",key:env.DEEPSEEK_API_KEY},
-    {name:"gemini",base:"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",model:"gemini-3.8-flash",key:env.GEMINI_API_KEY},
-    {name:"groq",base:"https://api.groq.com/openai/v1/chat/completions",model:"openai/gpt-oss-120b",key:env.GROQ_API_KEY},
-    {name:"mistral",base:"https://api.mistral.ai/v1/chat/completions",model:"mistral-small-4-0-26-03",key:env.MISTRAL_API_KEY},
-    {name:"openrouter",base:"https://openrouter.ai/api/v1/chat/completions",model:"openrouter/free",key:env.OPENROUTER_API_KEY},
-    {name:"openai",base:"https://api.openai.com/v1/chat/completions",model:"gpt-4.1-mini",key:env.OPENAI_API_KEY}
+    {name:"deepseek",base:"https://api.deepseek.com/chat/completions",model:"deepseek-v4-flash",keys:[env.DEEPSEEK_API_KEY,env.DEEPSEEK_API_KEY_2].filter(Boolean) as string[]},
+    {name:"gemini",base:"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",model:"gemini-3.8-flash",keys:[env.GEMINI_API_KEY].filter(Boolean) as string[]},
+    {name:"groq",base:"https://api.groq.com/openai/v1/chat/completions",model:"openai/gpt-oss-120b",keys:[env.GROQ_API_KEY].filter(Boolean) as string[]},
+    {name:"mistral",base:"https://api.mistral.ai/v1/chat/completions",model:"mistral-small-4-0-26-03",keys:[env.MISTRAL_API_KEY].filter(Boolean) as string[]},
+    {name:"openrouter",base:"https://openrouter.ai/api/v1/chat/completions",model:"openrouter/free",keys:[env.OPENROUTER_API_KEY].filter(Boolean) as string[]},
+    {name:"openai",base:"https://api.openai.com/v1/chat/completions",model:"gpt-4.1-mini",keys:[env.OPENAI_API_KEY,env.OPENAI_API_KEY_2,env.OPENAI_API_KEY_3].filter(Boolean) as string[]}
   ];
   let lastError = "No AI provider configured";
   for (const p of providers) {
-    if (!p.key) continue;
-    let response: Response;
-    try {
-      response = await fetch(p.base,{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+p.key},body:JSON.stringify({model:p.model,messages,max_tokens:maxTokens,temperature})});
-    } catch (e) { lastError=p.name+" network error: "+String(e); continue; }
-    if (response.status===401 || response.status===403) { lastError=p.name+" credentials rejected"; continue; }
-    if (!response.ok) { lastError=p.name+" returned HTTP "+response.status; continue; }
-    const data=await response.json().catch(()=>null) as any;
-    const raw=data?.choices?.[0]?.message?.content;
-    const answer=typeof raw==="string"?raw.trim():Array.isArray(raw)?raw.map((part:any)=>typeof part?.text==="string"?part.text:"").join("").trim():"";
-    if (answer) return {response:answer,model:p.name+"/"+p.model};
-    lastError=p.name+" returned an empty response";
+    for (const key of p.keys) {
+      let response: Response;
+      try {
+        response = await fetch(p.base,{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+key},body:JSON.stringify({model:p.model,messages,max_tokens:maxTokens,temperature})});
+      } catch (e) { lastError=p.name+" network error: "+String(e); break; }
+      if (response.status===401 || response.status===403) { lastError=p.name+" credentials rejected"; continue; }
+      if (!response.ok) { lastError=p.name+" returned HTTP "+response.status; break; }
+      const data=await response.json().catch(()=>null) as any;
+      const raw=data?.choices?.[0]?.message?.content;
+      const answer=typeof raw==="string"?raw.trim():Array.isArray(raw)?raw.map((part:any)=>typeof part?.text==="string"?part.text:"").join("").trim():"";
+      if (answer) return {response:answer,model:p.name+"/"+p.model};
+      lastError=p.name+" returned an empty response";
+      break;
+    }
   }
   if (env.AI) {
     try {
@@ -565,7 +567,6 @@ async function handle(request: Request, env: Env): Promise<Response> {
     try { const cfg = JSON.parse(aiSettings?.value_json || "{}"); if (Number.isInteger(cfg.daily_limit)) dailyLimit = Math.max(1,Math.min(20,cfg.daily_limit)); } catch {}
     const reservation = await env.DB.prepare("INSERT INTO ai_usage(user_id,usage_day,request_count,input_chars) VALUES (?,?,1,?) ON CONFLICT(user_id,usage_day) DO UPDATE SET request_count=request_count+1,input_chars=input_chars+excluded.input_chars,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE ai_usage.request_count < ?").bind(user.id,day,(project.brief || project.title).length,dailyLimit).run();
     if (!reservation.meta.changes) return err("به سقف روزانه استفاده از هوش مصنوعی رسیدی. فردا دوباره امتحان کن.",429);
-    const model = "auto";
     const result = await providerChat(env,[
       {role:"system",content:"You are a senior frontend engineer building a safe, high-quality static product prototype for KingFazl. Output ONLY a complete valid HTML document, no markdown fences. Use Persian and RTL. Make it polished, responsive, accessible, detailed, and visually distinctive. Use embedded CSS. Never include secrets or real payment collection. Any sample data must be labelled demo."},
       {role:"user",content:"Create a detailed, production-quality front-end prototype. Project title: "+project.title+". Product type: "+project.project_type+". Full requirements: "+(project.brief||"Create an elegant dashboard with responsive navigation and realistic demo content.")+". Return the complete HTML document."}
@@ -573,7 +574,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const model = result.model;
     let html = textField(result?.response, 100000).trim();
     html = html.replace(/^\x60{3}(?:html)?\s*/i,"").replace(/\s*\x60{3}$/,"");
-    html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,"")
+    html = html
       .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/gi,"")
       .replace(/<(form|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,"")
       .replace(/<\/(?:form|object|embed)\s*>/gi,"")
