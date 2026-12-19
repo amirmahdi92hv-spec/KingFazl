@@ -193,6 +193,6 @@ export default function Home() {
       </div>
     </section>
     {previewHtml&&<div className="kf-preview-modal"><section className="kf-preview-window"><header><div><b>{previewTitle}</b><small>پیش‌نمایش ایزوله · اعتبار تا {previewExpiry}</small></div><div className="kf-preview-actions"><button className="kf-small-btn" onClick={downloadPreview}>دانلود HTML</button><button className="kf-icon-btn" onClick={()=>setPreviewHtml(null)} aria-label="بستن">×</button></div></header><iframe title={"پیش‌نمایش "+previewTitle} sandbox="" referrerPolicy="no-referrer" srcDoc={previewHtml}/></section></div>}
-    <nav className="kf-mobile-dock">{nav.slice(0,5).map(item=><button key={item.id} className={tab===item.id?"active":""} onClick={()=>setTab(item.id)}><item.icon size={18}/><small>{item.label}</small></button>)}</nav>
+    <nav className="kf-mobile-dock">{nav.slice(0,5).map(item=><button key={item.id} className={tab===item.id?"active":""} onClick={()=>setTab(item.id)}><item.icon size={18}/><small>{item.label}</small></button>)}{user?.role==="admin"&&<button className={tab==="admin"?"active":""} onClick={()=>{setTab("admin");setNotice("");}}><Shield size={18}/><small>مدیریت</small></button>}</nav>
   </main>;
 }
