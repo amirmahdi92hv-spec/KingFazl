@@ -106,15 +106,15 @@ async function telegramSend(env: Env, method: string, payload: Record<string, un
     return response.ok && result?.ok === true;
   } catch { return false; }
 }
-async function sendTelegramText(env: Env, chatId: string | number, text: string): Promise<boolean> {
-  return telegramSend(env, "sendMessage", { chat_id: chatId, text: text.slice(0, 4000), disable_web_page_preview: true });
+async function sendTelegramText(env: Env, chatId: string | number, text: string, replyMarkup?: unknown): Promise<boolean> {
+  return telegramSend(env, "sendMessage", { chat_id: chatId, text: text.slice(0, 4000), disable_web_page_preview: true, ...(replyMarkup ? {reply_markup:replyMarkup} : {}) });
 }
-async function notifyAdmin(env: Env, text: string): Promise<boolean> {
+async function notifyAdmin(env: Env, text: string, replyMarkup?: unknown): Promise<boolean> {
   const chatId = String(env.ADMIN_TELEGRAM_ID || "").trim();
   if (!chatId || !Array.from(chatId).every(ch => ch >= "0" && ch <= "9")) return false;
-  return sendTelegramText(env, chatId, text);
+  return sendTelegramText(env, chatId, text, replyMarkup);
 }
-async function notifyAdminReceipt(env: Env, text: string, bytes: ArrayBuffer, contentType: string, filename: string): Promise<boolean> {
+async function notifyAdminReceipt(env: Env, text: string, bytes: ArrayBuffer, contentType: string, filename: string, topupId: string): Promise<boolean> {
   const chatId = String(env.ADMIN_TELEGRAM_ID || "").trim();
   if (!chatId || !Array.from(chatId).every(ch => ch >= "0" && ch <= "9") || !env.BOT_TOKEN) return false;
   const method = contentType.startsWith("image/") ? "sendPhoto" : "sendDocument";
@@ -123,6 +123,10 @@ async function notifyAdminReceipt(env: Env, text: string, bytes: ArrayBuffer, co
     const form = new FormData();
     form.set("chat_id", chatId);
     form.set("caption", text.slice(0, 1000));
+    form.set("reply_markup", JSON.stringify({inline_keyboard:[
+      [{text:"✅ تأیید و شارژ کیف پول",callback_data:"kf_topup:approve:"+topupId}],
+      [{text:"❌ رد رسید",callback_data:"kf_topup:reject:"+topupId}]
+    ]}));
     form.set(field, new Blob([bytes], { type: contentType }), filename);
     const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/" + method, { method: "POST", body: form });
     const result = await response.json().catch(() => null) as { ok?: boolean } | null;
@@ -132,6 +136,35 @@ async function notifyAdminReceipt(env: Env, text: string, bytes: ArrayBuffer, co
   return false;
 }
 
+
+
+async function applyTopupDecision(env: Env, adminUserId: string, topupId: string, decision: "approve" | "reject", note: string) {
+  const top = await env.DB.prepare("SELECT id,user_id,amount_toman,status FROM topup_requests WHERE id=?").bind(topupId).first<{id:string;user_id:string;amount_toman:number;status:string}>();
+  if (!top) return { ok:false as const, error:"درخواست شارژ پیدا نشد.", status:404 };
+  if (!["submitted","under_review"].includes(top.status)) return { ok:false as const, error:"این درخواست قبلاً بررسی شده است.", status:409 };
+  if (decision === "reject") {
+    const changed = await env.DB.prepare("UPDATE topup_requests SET status='rejected',reviewed_by=?,review_note=?,reviewed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status IN ('submitted','under_review')").bind(adminUserId,note,top.id).run();
+    if (!changed.meta.changes) return { ok:false as const, error:"درخواست هم‌زمان بررسی شده است.", status:409 };
+  } else {
+    const tx=uuid(), key="topup:"+top.id;
+    try {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE topup_requests SET status='approved',reviewed_by=?,review_note=?,reviewed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),transaction_id=? WHERE id=? AND status IN ('submitted','under_review')").bind(adminUserId,note,tx,top.id),
+        env.DB.prepare("INSERT INTO wallet_transactions(id,user_id,amount_toman,kind,status,reference_type,reference_id,idempotency_key,note) SELECT ?,?,?,'topup','posted','topup',?,?,? WHERE EXISTS(SELECT 1 FROM topup_requests WHERE id=? AND status='approved' AND transaction_id=?)").bind(tx,top.user_id,top.amount_toman,top.id,key,note,top.id,tx),
+        env.DB.prepare("UPDATE wallet_accounts SET balance_toman=balance_toman+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND EXISTS(SELECT 1 FROM wallet_transactions WHERE id=? AND status='posted')").bind(top.amount_toman,top.user_id,tx)
+      ]);
+    } catch { return { ok:false as const, error:"تأیید شارژ انجام نشد.", status:409 }; }
+    const posted=await env.DB.prepare("SELECT id FROM wallet_transactions WHERE id=?").bind(tx).first();
+    if (!posted) return { ok:false as const, error:"تراکنش کیف پول ثبت نشد.", status:409 };
+  }
+  await audit(env,adminUserId,"topup."+decision,"topup",top.id,{note});
+  const title=decision==="approve"?"شارژ کیف پول تأیید شد":"درخواست شارژ رد شد";
+  const body=decision==="approve"?"موجودی کیف پول شما افزایش یافت.":(note||"درخواست شارژ تأیید نشد.");
+  await env.DB.prepare("INSERT INTO notifications(id,user_id,title,body,kind) VALUES (?,?,?,?,?)").bind(uuid(),top.user_id,title,body,"wallet").run();
+  const recipient=await env.DB.prepare("SELECT telegram_user_id FROM users WHERE id=?").bind(top.user_id).first<{telegram_user_id:string}>();
+  if(recipient) await sendTelegramText(env,recipient.telegram_user_id,"KingFazl | "+title+"\n"+body+(decision==="approve"?"\nمبلغ شارژ: "+new Intl.NumberFormat("fa-IR").format(top.amount_toman)+" تومان":""));
+  return { ok:true as const, status:decision==="approve"?"approved":"rejected", amount_toman:top.amount_toman, user_id:top.user_id };
+}
 
 async function botVaultKey(env: Env): Promise<CryptoKey> {
   if (!env.BOT_TOKEN) throw new Error("Bot vault is not configured");
@@ -427,6 +460,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const project = await env.DB.prepare("SELECT id,title,project_type,tier,brief,status FROM projects WHERE id=? AND user_id=?").bind(projectId,user.id).first<{id:string;title:string;project_type:string;tier:string;brief:string|null;status:string}>();
     if (!project) return err("پروژه پیدا نشد.",404);
     if (project.status === "archived") return err("پروژه بایگانی شده است.",409);
+    if (project.status === "paused") return err("این پروژه متوقف شده؛ ابتدا آن را ادامه بده.",409);
     if (!env.AI) return err("موتور هوش مصنوعی متصل نیست.",503);
     const day = new Date().toISOString().slice(0,10);
     const aiSettings = await env.DB.prepare("SELECT value_json FROM app_settings WHERE key='ai'").first<{value_json:string}>();
@@ -480,11 +514,14 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (projectMatch && request.method === "PATCH") {
     const b = await bodyJson(request); if (!b) return err("درخواست نامعتبر است.");
     const status = textField(b.status,20);
-    if (status !== "archived") return err("فقط بایگانی پروژه مجاز است.");
-    const r = await env.DB.prepare("UPDATE projects SET status='archived',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND user_id=? AND status<>'building'").bind(projectMatch[1],user.id).run();
-    if (!r.meta.changes) return err("پروژه پیدا نشد یا در حال ساخت است.",409);
-    await audit(env,user.id,"project.archived","project",projectMatch[1]);
-    return json({ok:true});
+    if (!["archived","paused","draft"].includes(status)) return err("وضعیت پروژه معتبر نیست.");
+    const current = await env.DB.prepare("SELECT status FROM projects WHERE id=? AND user_id=?").bind(projectMatch[1],user.id).first<{status:string}>();
+    if (!current || current.status==="building" || current.status==="archived") return err("پروژه پیدا نشد یا قابل تغییر نیست.",409);
+    if (status==="draft" && current.status!=="paused") return err("فقط پروژه متوقف‌شده قابل ادامه است.",409);
+    const r = await env.DB.prepare("UPDATE projects SET status=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND user_id=? AND status<>'building'").bind(status,projectMatch[1],user.id).run();
+    if (!r.meta.changes) return err("تغییر وضعیت پروژه انجام نشد.",409);
+    await audit(env,user.id,"project."+status,"project",projectMatch[1]);
+    return json({ok:true,status});
   }
 
   if (path === "/api/wallet" && request.method === "GET") {
@@ -532,8 +569,9 @@ async function handle(request: Request, env: Env): Promise<Response> {
       await env.DB.prepare("UPDATE topup_requests SET receipt_object_key=?,receipt_blob=?,receipt_content_type=? WHERE id=? AND user_id=?").bind(key,bytes,type,topup.id,user.id).run();
     }
     await audit(env,user.id,"topup.receipt_uploaded","topup",topup.id);
-    const receiptMessage = "🧾 رسید پرداخت جدید در KingFazl\nکاربر: " + user.display_name + "\nشناسه تلگرام: " + user.telegram_user_id + "\nشناسه درخواست: " + topup.id;
-    const adminNotified = await notifyAdminReceipt(env, receiptMessage, bytes, type, "kingfazl-receipt-" + topup.id + "." + ext);
+    const amountRow = await env.DB.prepare("SELECT amount_toman FROM topup_requests WHERE id=?").bind(topup.id).first<{amount_toman:number}>();
+    const receiptMessage = "🧾 رسید پرداخت جدید | KingFazl\nکاربر: " + user.display_name + "\nشناسه تلگرام: " + user.telegram_user_id + "\nمبلغ شارژ درخواستی: " + new Intl.NumberFormat("fa-IR").format(amountRow?.amount_toman || 0) + " تومان\nشناسه: " + topup.id + "\nپس از بررسی واقعی تراکنش، یکی از گزینه‌ها را انتخاب کن.";
+    const adminNotified = await notifyAdminReceipt(env, receiptMessage, bytes, type, "kingfazl-receipt-" + topup.id + "." + ext, topup.id);
     return json({ok:true,uploaded:true,admin_notified:adminNotified});
   }
 
@@ -603,7 +641,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       env.DB.prepare("INSERT INTO support_messages(id,ticket_id,sender_user_id,body) VALUES (?,?,?,?)").bind(uuid(),id,user.id,message),
     ]);
     await audit(env,user.id,"support.created","ticket",id);
-    const adminNotified = await notifyAdmin(env, "📩 درخواست پشتیبانی جدید در KingFazl\nکاربر: " + user.display_name + "\nشناسه تلگرام: " + user.telegram_user_id + "\nموضوع: " + subject + "\nپیام: " + message + "\nشناسه تیکت: " + id);
+    const adminNotified = await notifyAdmin(env, "📩 پشتیبانی جدید | KingFazl\nکاربر: " + user.display_name + "\nشناسه: " + user.telegram_user_id + "\nموضوع: " + subject + "\nپیام: " + message + "\nتیکت: " + id, {inline_keyboard:[[{text:"↩️ پاسخ به کاربر",callback_data:"kf_support_reply:"+id}]]});
     return json({ok:true,admin_notified:adminNotified,ticket:{id,subject,status:"open"}},201);
   }
   const ticketMatch=path.match(/^\/api\/support\/([a-f0-9-]+)$/i);
@@ -622,7 +660,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       env.DB.prepare("INSERT INTO support_messages(id,ticket_id,sender_user_id,body) VALUES (?,?,?,?)").bind(uuid(),ticketMatch[1],user.id,message),
       env.DB.prepare("UPDATE support_tickets SET status='waiting_support',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").bind(ticketMatch[1]),
     ]);
-    const adminNotified = await notifyAdmin(env, "📩 پیام جدید پشتیبانی در KingFazl\nکاربر: " + user.display_name + "\nشناسه تلگرام: " + user.telegram_user_id + "\nپیام: " + message + "\nشناسه تیکت: " + ticketMatch[1]);
+    const adminNotified = await notifyAdmin(env, "📩 پیام جدید پشتیبانی | KingFazl\nکاربر: " + user.display_name + "\nشناسه: " + user.telegram_user_id + "\nپیام: " + message + "\nتیکت: " + ticketMatch[1], {inline_keyboard:[[{text:"↩️ پاسخ به کاربر",callback_data:"kf_support_reply:"+ticketMatch[1]}]]});
     return json({ok:true,admin_notified:adminNotified},201);
   }
 
@@ -665,26 +703,13 @@ async function handle(request: Request, env: Env): Promise<Response> {
       const b=await bodyJson(request); if(!b) return err("درخواست نامعتبر است.");
       const decision=textField(b.decision,10), note=textField(b.note,500);
       if(!["approve","reject"].includes(decision) || b.payment_verified!==true) return err("برای بررسی، تصمیم معتبر و تأیید مستقل واریز الزامی است.");
-      const top=await env.DB.prepare("SELECT id,user_id,amount_toman,status FROM topup_requests WHERE id=?").bind(review[1]).first<{id:string;user_id:string;amount_toman:number;status:string}>();
-      if(!top) return err("درخواست شارژ پیدا نشد.",404);
-      if(!["submitted","under_review"].includes(top.status)) return err("این درخواست قبلاً بررسی شده است.",409);
-      if(decision==="reject"){
-        await env.DB.prepare("UPDATE topup_requests SET status='rejected',reviewed_by=?,review_note=?,reviewed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status IN ('submitted','under_review')").bind(user.id,note,top.id).run();
-      } else {
-        const tx=uuid(), key="topup:"+top.id;
-        try{
-          await env.DB.batch([
-            env.DB.prepare("UPDATE topup_requests SET status='approved',reviewed_by=?,review_note=?,reviewed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),transaction_id=? WHERE id=? AND status IN ('submitted','under_review')").bind(user.id,note,tx,top.id),
-            env.DB.prepare("INSERT INTO wallet_transactions(id,user_id,amount_toman,kind,status,reference_type,reference_id,idempotency_key,note) SELECT ?,?,?,'topup','posted','topup',?,?,? WHERE EXISTS(SELECT 1 FROM topup_requests WHERE id=? AND status='approved' AND transaction_id=?)").bind(tx,top.user_id,top.amount_toman,top.id,key,note,top.id,tx),
-            env.DB.prepare("UPDATE wallet_accounts SET balance_toman=balance_toman+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND EXISTS(SELECT 1 FROM wallet_transactions WHERE id=? AND status='posted')").bind(top.amount_toman,top.user_id,tx),
-          ]);
-        }catch{return err("تأیید شارژ انجام نشد؛ احتمالاً درخواست هم‌زمان بررسی شده است.",409);}
-        const posted=await env.DB.prepare("SELECT id FROM wallet_transactions WHERE id=?").bind(tx).first();
-        if(!posted) return err("تراکنش کیف پول ثبت نشد.",409);
+      if(decision==="approve"){
+        const receipt=await env.DB.prepare("SELECT receipt_object_key FROM topup_requests WHERE id=?").bind(review[1]).first<{receipt_object_key:string|null}>();
+        if(!receipt?.receipt_object_key) return err("قبل از تأیید، رسید پرداخت باید ثبت شده باشد.",409);
       }
-      await audit(env,user.id,"topup."+decision,"topup",top.id,{note});
-      await env.DB.prepare("INSERT INTO notifications(id,user_id,title,body,kind) VALUES (?,?,?,?,?)").bind(uuid(),top.user_id,decision==="approve"?"شارژ کیف پول تأیید شد":"درخواست شارژ رد شد",decision==="approve"?"موجودی کیف پول شما افزایش یافت.":(note||"درخواست شارژ تأیید نشد."),"wallet").run();
-      return json({ok:true,status:decision==="approve"?"approved":"rejected"});
+      const result=await applyTopupDecision(env,user.id,review[1],decision as "approve"|"reject",note);
+      if(!result.ok) return err(result.error,result.status);
+      return json({ok:true,status:result.status});
     }
     if(path==="/api/admin/settings" && request.method==="GET"){
       const r=await env.DB.prepare("SELECT key,value_json,updated_at FROM app_settings ORDER BY key").all();
@@ -704,6 +729,19 @@ async function handle(request: Request, env: Env): Promise<Response> {
     if(path==="/api/admin/projects" && request.method==="GET"){
       const r=await env.DB.prepare("SELECT p.id,p.title,p.project_type,p.tier,p.status,p.created_at,u.display_name,u.telegram_user_id FROM projects p JOIN users u ON u.id=p.user_id ORDER BY p.created_at DESC LIMIT 100").all();
       return json({projects:r.results});
+    }
+
+    const adminProject=path.match(/^\\/api\\/admin\\/projects\\/([a-f0-9-]+)$/i);
+    if(adminProject && request.method==="PATCH"){
+      const b=await bodyJson(request); if(!b) return err("درخواست نامعتبر است.");
+      const status=textField(b.status,20);
+      if(!["paused","draft","archived"].includes(status)) return err("وضعیت پروژه معتبر نیست.");
+      const current=await env.DB.prepare("SELECT status FROM projects WHERE id=?").bind(adminProject[1]).first<{status:string}>();
+      if(!current || current.status==="building" || current.status==="archived") return err("پروژه پیدا نشد یا قابل تغییر نیست.",409);
+      if(status==="draft" && current.status!=="paused") return err("فقط پروژه متوقف‌شده قابل ادامه است.",409);
+      await env.DB.prepare("UPDATE projects SET status=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").bind(status,adminProject[1]).run();
+      await audit(env,user.id,"admin.project."+status,"project",adminProject[1]);
+      return json({ok:true,status});
     }
 
     if(path==="/api/admin/support" && request.method==="GET"){
