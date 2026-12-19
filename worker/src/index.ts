@@ -498,10 +498,16 @@ async function handle(request: Request, env: Env): Promise<Response> {
     try { const cfg = JSON.parse(aiSettings?.value_json || "{}"); if (Number.isInteger(cfg.daily_limit)) dailyLimit = Math.max(1,Math.min(20,cfg.daily_limit)); } catch {}
     const reservation = await env.DB.prepare("INSERT INTO ai_usage(user_id,usage_day,request_count,input_chars) VALUES (?,?,1,?) ON CONFLICT(user_id,usage_day) DO UPDATE SET request_count=request_count+1,input_chars=input_chars+excluded.input_chars,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE ai_usage.request_count < ?").bind(user.id,day,prompt.length,dailyLimit).run();
     if (!reservation.meta.changes) return err("به سقف روزانه استفاده از مغز هوشمند رسیدی. فردا دوباره امتحان کن.",429);
-    const result = await providerChat(env,[
-      {role:"system",content:"تو معمار محصول KingFazl هستی. به فارسی روان پاسخ بده. ایده را به خلاصه محصول، مخاطب، قابلیت‌های اصلی، صفحات/ماژول‌ها، فناوری پیشنهادی، مراحل ساخت و ریسک‌ها تبدیل کن. اطلاعات محرمانه یا کلید API درخواست نکن. ادعا نکن که محصول را ساخته یا منتشر کرده‌ای؛ فقط برنامه و مشخصات اجرایی تولید کن. پاسخ ساختاریافته و مختصر باشد."},
-      {role:"user",content:prompt}
-    ],1400,0.35);
+    let result: {response:string;model:string};
+    try {
+      result = await providerChat(env,[
+        {role:"system",content:"تو معمار محصول KingFazl هستی. به فارسی روان پاسخ بده. ایده را به خلاصه محصول، مخاطب، قابلیت‌های اصلی، صفحات/ماژول‌ها، فناوری پیشنهادی، مراحل ساخت و ریسک‌ها تبدیل کن. اطلاعات محرمانه یا کلید API درخواست نکن. ادعا نکن که محصول را ساخته یا منتشر کرده‌ای؛ فقط برنامه و مشخصات اجرایی تولید کن. پاسخ ساختاریافته و مختصر باشد."},
+        {role:"user",content:prompt}
+      ],1400,0.35);
+    } catch {
+      await env.DB.prepare("UPDATE ai_usage SET request_count=MAX(0,request_count-1),input_chars=MAX(0,input_chars-?),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND usage_day=?").bind(prompt.length,user.id,day).run();
+      return err("فعلاً هیچ ارائه‌دهنده هوش مصنوعی پاسخ‌گو نیست؛ سهمیه امروزت کسر نشد. کمی بعد دوباره تلاش کن.",503);
+    }
     const model = result.model;
     const answer = textField(result?.response, 12000);
     if (!answer) return err("موتور هوش مصنوعی پاسخ معتبری برنگرداند.",502);
@@ -567,17 +573,23 @@ async function handle(request: Request, env: Env): Promise<Response> {
     try { const cfg = JSON.parse(aiSettings?.value_json || "{}"); if (Number.isInteger(cfg.daily_limit)) dailyLimit = Math.max(1,Math.min(20,cfg.daily_limit)); } catch {}
     const reservation = await env.DB.prepare("INSERT INTO ai_usage(user_id,usage_day,request_count,input_chars) VALUES (?,?,1,?) ON CONFLICT(user_id,usage_day) DO UPDATE SET request_count=request_count+1,input_chars=input_chars+excluded.input_chars,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE ai_usage.request_count < ?").bind(user.id,day,(project.brief || project.title).length,dailyLimit).run();
     if (!reservation.meta.changes) return err("به سقف روزانه استفاده از هوش مصنوعی رسیدی. فردا دوباره امتحان کن.",429);
-    const result = await providerChat(env,[
-      {role:"system",content:"You are a senior frontend engineer building a safe, high-quality static product prototype for KingFazl. Output ONLY a complete valid HTML document, no markdown fences. Use Persian and RTL. Make it polished, responsive, accessible, detailed, and visually distinctive. Use embedded CSS. Never include secrets or real payment collection. Any sample data must be labelled demo."},
-      {role:"user",content:"Create a detailed, production-quality front-end prototype. Project title: "+project.title+". Product type: "+project.project_type+". Full requirements: "+(project.brief||"Create an elegant dashboard with responsive navigation and realistic demo content.")+". Return the complete HTML document."}
-    ],6000,0.2);
+    let result: {response:string;model:string};
+    try {
+      result = await providerChat(env,[
+        {role:"system",content:"You are a senior frontend engineer building a safe, high-quality interactive frontend prototype for KingFazl. Output ONLY a complete valid HTML document, no markdown fences. Use Persian and RTL. Make it polished, responsive, accessible, detailed, and visually distinctive. Use embedded CSS and inline JavaScript for client-side interactions. Forms must work locally with JavaScript and must not submit data to external services. Never include secrets, external network calls, real payment collection, or external scripts. Any sample data must be labelled demo."},
+        {role:"user",content:"Create a detailed, production-quality interactive frontend prototype. Project title: "+project.title+". Product type: "+project.project_type+". Full requirements: "+(project.brief||"Create an elegant dashboard with responsive navigation and realistic demo content.")+". Include functional navigation, buttons, filters, and client-side form interactions appropriate to the project. Return the complete HTML document."}
+      ],6000,0.2);
+    } catch {
+      await env.DB.prepare("UPDATE ai_usage SET request_count=MAX(0,request_count-1),input_chars=MAX(0,input_chars-?),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND usage_day=?").bind((project.brief || project.title).length,user.id,day).run();
+      return err("فعلاً هیچ ارائه‌دهنده هوش مصنوعی پاسخ‌گو نیست؛ سهمیه امروزت کسر نشد. کمی بعد دوباره تلاش کن.",503);
+    }
     const model = result.model;
     let html = textField(result?.response, 100000).trim();
     html = html.replace(/^\x60{3}(?:html)?\s*/i,"").replace(/\s*\x60{3}$/,"");
     html = html
       .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/gi,"")
-      .replace(/<(form|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,"")
-      .replace(/<\/(?:form|object|embed)\s*>/gi,"")
+      .replace(/<(object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,"")
+      .replace(/<\/(?:object|embed)\s*>/gi,"")
       .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi,"")
       .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi,"")
       .replace(/<link\b[^>]*>/gi,"");
