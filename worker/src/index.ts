@@ -667,7 +667,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       return err("خروجی چندفایلی کامل یا پیش‌نمایش معتبر نبود؛ سهمیه کسر نشد. دوباره تلاش کن.",502);
     }
     const csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'\">";
-    if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, m => m + csp);
+    if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, (m: string) => m + csp);
     else html = "<!doctype html><html lang=\"fa\" dir=\"rtl\"><head><meta charset=\"utf-8\">" + csp + "</head><body>" + html + "</body></html>";
     const artifactId = uuid(), sourceBundleId = uuid();
     await env.DB.batch([
