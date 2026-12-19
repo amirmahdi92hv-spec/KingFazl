@@ -15,14 +15,12 @@ export async function POST(request: NextRequest) {
   const message = update?.message;
   const text = typeof message?.text === "string" ? message.text.trim() : "";
   const chatId = message?.chat?.id;
-  const command = text.split(/\\s+/)[0].split("@")[0];
+  const command = text.split(/\s+/)[0].split("@")[0];
 
   if (!chatId || command !== "/start") {
     return NextResponse.json({ ok: true });
   }
 
-  // Use the host that received this webhook so preview deployments never
-  // send users to an unrelated or stale production domain.
   const appUrl = new URL("/", request.url).origin;
   const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST",
