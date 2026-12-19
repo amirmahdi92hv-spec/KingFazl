@@ -143,7 +143,7 @@ export async function POST(request: NextRequest) {
     if (hasTest) {
       const test = await sandbox.runCommand({
         cmd: "npm",
-        args: ["test", "--", "--run"],
+        args: ["test"],
         cwd: "/vercel/app",
       });
       testResult = await commandOutput(test);
