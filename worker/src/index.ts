@@ -123,17 +123,22 @@ async function notifyAdminReceipt(env: Env, text: string, bytes: ArrayBuffer, co
     const form = new FormData();
     form.set("chat_id", chatId);
     form.set("caption", text.slice(0, 1000));
-    form.set("reply_markup", JSON.stringify({inline_keyboard:[
-      [{text:"✅ تأیید و شارژ کیف پول",callback_data:"kf_topup:approve:"+topupId}],
-      [{text:"❌ رد رسید",callback_data:"kf_topup:reject:"+topupId}]
-    ]}));
     form.set(field, new Blob([bytes], { type: contentType }), filename);
     const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/" + method, { method: "POST", body: form });
     const result = await response.json().catch(() => null) as { ok?: boolean } | null;
-    if (response.ok && result?.ok === true) return true;
+    if (response.ok && result?.ok === true) {
+      const controlsSent = await notifyAdmin(env, "برای بررسی همین رسید، یکی از گزینه‌ها را انتخاب کن.\nشناسه درخواست: " + topupId, {inline_keyboard:[
+        [{text:"✅ تأیید و شارژ کیف پول",callback_data:"kf_topup:approve:"+topupId}],
+        [{text:"❌ رد رسید",callback_data:"kf_topup:reject:"+topupId}]
+      ]});
+      return controlsSent;
+    }
   } catch {}
-  await notifyAdmin(env, text + "\n⚠️ ارسال فایل در تلگرام ناموفق بود؛ رسید در پنل مدیریت ذخیره شده است.");
-  return false;
+  const controlsSent = await notifyAdmin(env, text + "\n⚠️ فایل رسید در پیام جداگانه ارسال نشد؛ رسید را از پنل مدیریت باز کن.", {inline_keyboard:[
+    [{text:"✅ تأیید و شارژ کیف پول",callback_data:"kf_topup:approve:"+topupId}],
+    [{text:"❌ رد رسید",callback_data:"kf_topup:reject:"+topupId}]
+  ]});
+  return controlsSent;
 }
 
 
@@ -149,13 +154,13 @@ async function applyTopupDecision(env: Env, adminUserId: string, topupId: string
     const tx=uuid(), key="topup:"+top.id;
     try {
       await env.DB.batch([
-        env.DB.prepare("UPDATE topup_requests SET status='approved',reviewed_by=?,review_note=?,reviewed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),transaction_id=? WHERE id=? AND status IN ('submitted','under_review')").bind(adminUserId,note,tx,top.id),
-        env.DB.prepare("INSERT INTO wallet_transactions(id,user_id,amount_toman,kind,status,reference_type,reference_id,idempotency_key,note) SELECT ?,?,?,'topup','posted','topup',?,?,? WHERE EXISTS(SELECT 1 FROM topup_requests WHERE id=? AND status='approved' AND transaction_id=?)").bind(tx,top.user_id,top.amount_toman,top.id,key,note,top.id,tx),
-        env.DB.prepare("UPDATE wallet_accounts SET balance_toman=balance_toman+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND EXISTS(SELECT 1 FROM wallet_transactions WHERE id=? AND status='posted')").bind(top.amount_toman,top.user_id,tx)
+        env.DB.prepare("INSERT INTO wallet_transactions(id,user_id,amount_toman,kind,status,reference_type,reference_id,idempotency_key,note) SELECT ?,?,?,'topup','posted','topup',?,?,? WHERE EXISTS(SELECT 1 FROM topup_requests WHERE id=? AND status IN ('submitted','under_review') AND receipt_object_key IS NOT NULL)").bind(tx,top.user_id,top.amount_toman,top.id,key,note,top.id),
+        env.DB.prepare("UPDATE topup_requests SET status='approved',reviewed_by=?,review_note=?,reviewed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),transaction_id=? WHERE id=? AND status IN ('submitted','under_review') AND EXISTS(SELECT 1 FROM wallet_transactions WHERE id=? AND status='posted')").bind(adminUserId,note,tx,top.id,tx),
+        env.DB.prepare("UPDATE wallet_accounts SET balance_toman=balance_toman+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND EXISTS(SELECT 1 FROM topup_requests WHERE id=? AND status='approved' AND transaction_id=?)").bind(top.amount_toman,top.user_id,top.id,tx)
       ]);
     } catch { return { ok:false as const, error:"تأیید شارژ انجام نشد.", status:409 }; }
-    const posted=await env.DB.prepare("SELECT id FROM wallet_transactions WHERE id=?").bind(tx).first();
-    if (!posted) return { ok:false as const, error:"تراکنش کیف پول ثبت نشد.", status:409 };
+    const posted=await env.DB.prepare("SELECT wt.id FROM wallet_transactions wt JOIN topup_requests t ON t.transaction_id=wt.id WHERE wt.id=? AND wt.status='posted' AND t.status='approved'").bind(tx).first();
+    if (!posted) return { ok:false as const, error:"تراکنش کیف پول ثبت نشد؛ درخواست بدون تغییر باقی ماند.", status:409 };
   }
   await audit(env,adminUserId,"topup."+decision,"topup",top.id,{note});
   const title=decision==="approve"?"شارژ کیف پول تأیید شد":"درخواست شارژ رد شد";
