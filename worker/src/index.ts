@@ -89,7 +89,7 @@ async function providerChat(env: Env, messages: ChatMessage[], maxTokens: number
     for (const key of p.keys) {
       let response: Response;
       try {
-        response = await fetch(p.base,{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+key},body:JSON.stringify({model:p.model,messages,max_tokens:maxTokens,temperature})});
+        response = await fetch(p.base,{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+key},body:JSON.stringify({model:p.model,messages,max_tokens:maxTokens,temperature}),signal:AbortSignal.timeout(12000)});
       } catch (e) { lastError=p.name+" network error: "+String(e); break; }
       if (response.status===401 || response.status===403) { lastError=p.name+" credentials rejected"; continue; }
       if (!response.ok) { lastError=p.name+" returned HTTP "+response.status; break; }
@@ -413,7 +413,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     return new Response(artifact.content_text,{headers:{
       "content-type":"text/html; charset=utf-8",
       "cache-control":"no-store",
-      "content-security-policy":"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; script-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "content-security-policy":"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; frame-ancestors 'none'; sandbox allow-scripts",
       "x-content-type-options":"nosniff",
       "referrer-policy":"no-referrer"
     }});
@@ -591,9 +591,15 @@ async function handle(request: Request, env: Env): Promise<Response> {
       .replace(/<(object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,"")
       .replace(/<\/(?:object|embed)\s*>/gi,"")
       .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi,"")
+      .replace(/\s+srcdoc\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi,"")
+      .replace(/\s+(?:href|src|action|formaction)\s*=\s*(["'])\s*javascript:[\s\S]*?\1/gi,"")
+      .replace(/\s+(?:href|src|action|formaction)\s*=\s*javascript:[^\s>]*/gi,"")
       .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi,"")
       .replace(/<link\b[^>]*>/gi,"");
-    if (!/^<!doctype html|^<html\b/i.test(html) || html.length < 300 || html.length > 100000) return err("خروجی مدل HTML معتبر و قابل پیش‌نمایش نبود. دوباره تلاش کن.",502);
+    if (!/^<!doctype html|^<html\b/i.test(html) || html.length < 300 || html.length > 100000) {
+      await env.DB.prepare("UPDATE ai_usage SET request_count=MAX(0,request_count-1),input_chars=MAX(0,input_chars-?),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND usage_day=?").bind((project.brief || project.title).length,user.id,day).run();
+      return err("خروجی مدل HTML معتبر و قابل پیش‌نمایش نبود؛ سهمیه کسر نشد. دوباره تلاش کن.",502);
+    }
     const csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'\">";
     if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, m => m + csp);
     else html = "<!doctype html><html lang=\"fa\" dir=\"rtl\"><head><meta charset=\"utf-8\">" + csp + "</head><body>" + html + "</body></html>";
