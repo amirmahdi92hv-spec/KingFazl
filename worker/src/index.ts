@@ -77,7 +77,7 @@ async function providerChat(env: Env, messages: ChatMessage[], maxTokens: number
   // Free/low-friction providers are attempted before the optional paid OpenAI API.
   // Backup credentials are only tried after 401/403, never to bypass a 429 quota.
   const providers = [
-    {name:"deepseek",base:"https://api.deepseek.com/chat/completions",model:"deepseek-v4-flash",keys:[env.DEEPSEEK_API_KEY,env.DEEPSEEK_API_KEY_2].filter(Boolean) as string[]},
+    {name:"deepseek",base:"https://api.deepseek.com/chat/completions",model:"deepseek-flash",keys:[env.DEEPSEEK_API_KEY,env.DEEPSEEK_API_KEY_2].filter(Boolean) as string[]},
     {name:"gemini",base:"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",model:"gemini-3.8-flash",keys:[env.GEMINI_API_KEY].filter(Boolean) as string[]},
     {name:"groq",base:"https://api.groq.com/openai/v1/chat/completions",model:"openai/gpt-oss-120b",keys:[env.GROQ_API_KEY].filter(Boolean) as string[]},
     {name:"mistral",base:"https://api.mistral.ai/v1/chat/completions",model:"mistral-small-4-0-26-03",keys:[env.MISTRAL_API_KEY].filter(Boolean) as string[]},
