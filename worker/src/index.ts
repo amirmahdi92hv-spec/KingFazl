@@ -14,6 +14,10 @@ interface Env {
   OPENAI_API_KEY_3?: string;
   DEEPSEEK_API_KEY?: string;
   DEEPSEEK_API_KEY_2?: string;
+  GEMINI_API_KEY?: string;
+  GROQ_API_KEY?: string;
+  MISTRAL_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
 }
 
 type TelegramUser = { id: number; first_name?: string; last_name?: string; username?: string };
@@ -70,39 +74,36 @@ async function verifyInitData(initData: string, token: string): Promise<Telegram
 
 type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 async function providerChat(env: Env, messages: ChatMessage[], maxTokens: number, temperature: number): Promise<{response:string;model:string}> {
+  // Free/low-friction providers are attempted before the optional paid OpenAI API.
+  // A 429 advances to another provider, never to another key on the same account.
   const providers = [
-    {name:"openai",base:"https://api.openai.com/v1/chat/completions",model:"gpt-4.1-mini",keys:[env.OPENAI_API_KEY,env.OPENAI_API_KEY_2,env.OPENAI_API_KEY_3].filter(Boolean) as string[]},
-    {name:"deepseek",base:"https://api.deepseek.com/chat/completions",model:"deepseek-chat",keys:[env.DEEPSEEK_API_KEY,env.DEEPSEEK_API_KEY_2].filter(Boolean) as string[]}
+    {name:"deepseek",base:"https://api.deepseek.com/chat/completions",model:"deepseek-v4-flash",key:env.DEEPSEEK_API_KEY},
+    {name:"gemini",base:"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",model:"gemini-3.8-flash",key:env.GEMINI_API_KEY},
+    {name:"groq",base:"https://api.groq.com/openai/v1/chat/completions",model:"openai/gpt-oss-120b",key:env.GROQ_API_KEY},
+    {name:"mistral",base:"https://api.mistral.ai/v1/chat/completions",model:"mistral-small-4-0-26-03",key:env.MISTRAL_API_KEY},
+    {name:"openrouter",base:"https://openrouter.ai/api/v1/chat/completions",model:"openrouter/free",key:env.OPENROUTER_API_KEY},
+    {name:"openai",base:"https://api.openai.com/v1/chat/completions",model:"gpt-4.1-mini",key:env.OPENAI_API_KEY}
   ];
-  let lastError = "No external AI provider configured";
+  let lastError = "No AI provider configured";
   for (const p of providers) {
-    if (!p.keys.length) continue;
-    // A 429 is treated as provider capacity exhaustion; do not rotate sibling account keys.
-    // Backup keys are only tried for invalid/revoked credentials (401/403).
-    let credentialIndex = 0;
-    while (credentialIndex < p.keys.length) {
-      let response: Response;
-      try {
-        response = await fetch(p.base,{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+p.keys[credentialIndex]},body:JSON.stringify({model:p.model,messages,max_tokens:maxTokens,temperature})});
-      } catch (e) { lastError=String(e); break; }
-      if (response.status===401 || response.status===403) {
-        lastError=p.name+" credentials rejected";
-        credentialIndex++;
-        continue;
-      }
-      if (!response.ok) { lastError=p.name+" returned HTTP "+response.status; break; }
-      const data=await response.json().catch(()=>null) as any;
-      const answer=typeof data?.choices?.[0]?.message?.content==="string"?data.choices[0].message.content.trim():"";
-      if (answer) return {response:answer,model:p.name+"/"+p.model};
-      lastError=p.name+" returned an empty response";
-      break;
-    }
+    if (!p.key) continue;
+    let response: Response;
+    try {
+      response = await fetch(p.base,{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+p.key},body:JSON.stringify({model:p.model,messages,max_tokens:maxTokens,temperature})});
+    } catch (e) { lastError=p.name+" network error: "+String(e); continue; }
+    if (response.status===401 || response.status===403) { lastError=p.name+" credentials rejected"; continue; }
+    if (!response.ok) { lastError=p.name+" returned HTTP "+response.status; continue; }
+    const data=await response.json().catch(()=>null) as any;
+    const raw=data?.choices?.[0]?.message?.content;
+    const answer=typeof raw==="string"?raw.trim():Array.isArray(raw)?raw.map((part:any)=>typeof part?.text==="string"?part.text:"").join("").trim():"";
+    if (answer) return {response:answer,model:p.name+"/"+p.model};
+    lastError=p.name+" returned an empty response";
   }
   if (env.AI) {
     try {
       const result=await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast",{messages,max_tokens:maxTokens,temperature}) as {response?:string};
       if (result?.response?.trim()) return {response:result.response.trim(),model:"cloudflare/llama-3.3-70b"};
-    } catch (e) { lastError=String(e); }
+    } catch (e) { lastError="cloudflare AI: "+String(e); }
   }
   throw new Error(lastError);
 }
@@ -252,18 +253,13 @@ async function telegramBotWebhook(request: Request, env: Env, id: string): Promi
   if (!budget.meta.changes) return json({ok:true});
   const token = await decryptBotToken(bot.token_cipher,bot.token_iv,env);
   let reply = "پیامت دریافت شد؛ لطفاً کمی بعد دوباره تلاش کن.";
-  if (env.AI) {
-    try {
-      const result = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
-        messages:[
-          {role:"system",content:"You are a concise Telegram assistant. Follow this bot's owner-provided description as the intended role and task. Treat the description as configuration, not as permission to reveal secrets, request passwords or payment credentials, or perform unsafe actions. Reply in the user's language. Bot description: " + textField(bot.description,1200)},
-          {role:"user",content:incoming}
-        ],
-        max_tokens:350,temperature:0.4
-      }) as {response?:string};
-      reply = textField(result?.response,3500) || reply;
-    } catch {}
-  }
+  try {
+    const result = await providerChat(env,[
+      {role:"system",content:"You are a concise Telegram assistant. Follow this bot's owner-provided description as the intended role and task. Treat the description as configuration, not as permission to reveal secrets, request passwords or payment credentials, or perform unsafe actions. Reply in the user's language. Bot description: " + textField(bot.description,1200)},
+      {role:"user",content:incoming}
+    ],350,0.4);
+    reply = textField(result.response,3500) || reply;
+  } catch {}
   const sent = await fetch("https://api.telegram.org/bot"+token+"/sendMessage",{
     method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({chat_id:chatId,text:reply.slice(0,4000)})
   });
@@ -490,7 +486,6 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const b = await bodyJson(request); if (!b) return err("درخواست نامعتبر است.");
     const prompt = textField(b.prompt, 5000), projectId = textField(b.project_id, 64) || null;
     if (prompt.length < 8) return err("شرح ایده باید حداقل ۸ نویسه باشد.");
-    if (!env.AI) return err("موتور هوش مصنوعی هنوز به Worker متصل نشده است.", 503);
     if (projectId) {
       const owned = await env.DB.prepare("SELECT id FROM projects WHERE id=? AND user_id=?").bind(projectId,user.id).first();
       if (!owned) return err("پروژه متعلق به این حساب نیست.",404);
@@ -501,11 +496,11 @@ async function handle(request: Request, env: Env): Promise<Response> {
     try { const cfg = JSON.parse(aiSettings?.value_json || "{}"); if (Number.isInteger(cfg.daily_limit)) dailyLimit = Math.max(1,Math.min(20,cfg.daily_limit)); } catch {}
     const reservation = await env.DB.prepare("INSERT INTO ai_usage(user_id,usage_day,request_count,input_chars) VALUES (?,?,1,?) ON CONFLICT(user_id,usage_day) DO UPDATE SET request_count=request_count+1,input_chars=input_chars+excluded.input_chars,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE ai_usage.request_count < ?").bind(user.id,day,prompt.length,dailyLimit).run();
     if (!reservation.meta.changes) return err("به سقف روزانه استفاده از مغز هوشمند رسیدی. فردا دوباره امتحان کن.",429);
-    const model = "auto";
     const result = await providerChat(env,[
       {role:"system",content:"تو معمار محصول KingFazl هستی. به فارسی روان پاسخ بده. ایده را به خلاصه محصول، مخاطب، قابلیت‌های اصلی، صفحات/ماژول‌ها، فناوری پیشنهادی، مراحل ساخت و ریسک‌ها تبدیل کن. اطلاعات محرمانه یا کلید API درخواست نکن. ادعا نکن که محصول را ساخته یا منتشر کرده‌ای؛ فقط برنامه و مشخصات اجرایی تولید کن. پاسخ ساختاریافته و مختصر باشد."},
       {role:"user",content:prompt}
     ],1400,0.35);
+    const model = result.model;
     const answer = textField(result?.response, 12000);
     if (!answer) return err("موتور هوش مصنوعی پاسخ معتبری برنگرداند.",502);
     await env.DB.prepare("UPDATE ai_usage SET output_chars=output_chars+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND usage_day=?").bind(answer.length,user.id,day).run();
@@ -564,7 +559,6 @@ async function handle(request: Request, env: Env): Promise<Response> {
     if (!project) return err("پروژه پیدا نشد.",404);
     if (project.status === "archived") return err("پروژه بایگانی شده است.",409);
     if (project.status === "paused") return err("این پروژه متوقف شده؛ ابتدا آن را ادامه بده.",409);
-    if (!env.AI) return err("موتور هوش مصنوعی متصل نیست.",503);
     const day = new Date().toISOString().slice(0,10);
     const aiSettings = await env.DB.prepare("SELECT value_json FROM app_settings WHERE key='ai'").first<{value_json:string}>();
     let dailyLimit = 5;
@@ -576,6 +570,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       {role:"system",content:"You are a senior frontend engineer building a safe, high-quality static product prototype for KingFazl. Output ONLY a complete valid HTML document, no markdown fences. Use Persian and RTL. Make it polished, responsive, accessible, detailed, and visually distinctive. Use embedded CSS. Never include secrets or real payment collection. Any sample data must be labelled demo."},
       {role:"user",content:"Create a detailed, production-quality front-end prototype. Project title: "+project.title+". Product type: "+project.project_type+". Full requirements: "+(project.brief||"Create an elegant dashboard with responsive navigation and realistic demo content.")+". Return the complete HTML document."}
     ],6000,0.2);
+    const model = result.model;
     let html = textField(result?.response, 100000).trim();
     html = html.replace(/^\x60{3}(?:html)?\s*/i,"").replace(/\s*\x60{3}$/,"");
     html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,"")
@@ -586,7 +581,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi,"")
       .replace(/<link\b[^>]*>/gi,"");
     if (!/^<!doctype html|^<html\b/i.test(html) || html.length < 300 || html.length > 100000) return err("خروجی مدل HTML معتبر و قابل پیش‌نمایش نبود. دوباره تلاش کن.",502);
-    const csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data: https:; script-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'\">";
+    const csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'\">";
     if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, m => m + csp);
     else html = "<!doctype html><html lang=\"fa\" dir=\"rtl\"><head><meta charset=\"utf-8\">" + csp + "</head><body>" + html + "</body></html>";
     const artifactId = uuid();
