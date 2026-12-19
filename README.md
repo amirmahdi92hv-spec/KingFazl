@@ -12,11 +12,11 @@ KingFazl is a Persian, RTL idea-to-project workspace delivered as a Telegram Min
 
 - Persian RTL dashboard with separate navigation views for overview, projects, studio, wallet, support, notifications, and administration.
 - Telegram Mini App authentication verified server-side using signed `initData`.
-- Project creation and management, AI-assisted planning, saved AI sessions, and static HTML previews.
+- Project creation and management, AI-assisted planning, saved AI sessions, multi-file source generation, downloadable ZIP bundles, and isolated HTML previews.
 - Wallet ledger, orders, manual top-up requests, and receipt review by an administrator.
 - Admin controls for users, projects, pricing/settings, top-ups, support, and audit history.
 
-**This is an MVP foundation, not yet a full production app builder.** Generated previews are static HTML; arbitrary code execution, multi-file full-stack builds, per-project production deployment, and native mobile packaging are not implemented.
+**This is an MVP foundation, not yet a full production app builder.** The AI can now produce a structured multi-file starter repository (source/config/README) and a separate sandboxed HTML preview, with a ZIP download. The platform does not yet install dependencies, compile or run generated applications, run automated tests against them, or deploy each user's project to its own production URL. Native mobile packaging is also not implemented.
 
 ## Local development
 
@@ -62,7 +62,7 @@ Wallet top-ups currently use a manual process: a user creates a top-up request, 
 - Wallet balances are backed by an integer-Toman ledger; posted entries are immutable.
 - Order prices are read from server-side settings and payment operations use idempotency protection.
 - Preview HTML is sanitized/static, served with restrictive security headers, and isolated in a sandboxed frame.
-- Do not execute generated project code inside the API Worker. A separate isolated build runner is required before supporting full-stack generation.
+- Do not execute generated project code inside the API Worker. A separate isolated build runner is required before installing dependencies, compiling, testing, or running generated applications.
 
 ## Deployment
 
