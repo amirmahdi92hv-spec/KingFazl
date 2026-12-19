@@ -70,10 +70,11 @@ async function authenticate(request: Request, env: Env): Promise<User | Response
   const tg = await verifyInitData(initData, env.BOT_TOKEN);
   if (!tg) return err("اطلاعات ورود تلگرام نامعتبر یا منقضی شده است.", 401);
   const tid = String(tg.id), id = "tg_" + tid;
+  const adminTelegramId = String(env.ADMIN_TELEGRAM_ID || "").trim();
   const name = [tg.first_name, tg.last_name].filter(Boolean).join(" ").slice(0, 100) || "کاربر";
   await env.DB.batch([
     env.DB.prepare("INSERT INTO users (id,telegram_user_id,telegram_username,display_name,role) VALUES (?,?,?,?,CASE WHEN ?=? THEN 'admin' ELSE 'user' END) ON CONFLICT(telegram_user_id) DO UPDATE SET telegram_username=excluded.telegram_username,display_name=excluded.display_name,role=CASE WHEN excluded.telegram_user_id=? THEN 'admin' ELSE users.role END,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
-      .bind(id, tid, tg.username ?? null, name, tid, env.ADMIN_TELEGRAM_ID, env.ADMIN_TELEGRAM_ID),
+      .bind(id, tid, tg.username ?? null, name, tid, adminTelegramId, adminTelegramId),
     env.DB.prepare("INSERT OR IGNORE INTO wallet_accounts(user_id,balance_toman) VALUES (?,0)").bind(id),
     env.DB.prepare("INSERT OR IGNORE INTO user_limits(user_id) VALUES (?)").bind(id),
   ]);
@@ -95,6 +96,41 @@ async function bodyJson(request: Request): Promise<Record<string, unknown> | nul
 const textField = (v: unknown, max: number) => typeof v === "string" ? v.trim().slice(0, max) : "";
 const intField = (v: unknown, min: number, max: number) => Number.isSafeInteger(v) && Number(v) >= min && Number(v) <= max ? Number(v) : null;
 
+async function telegramSend(env: Env, method: string, payload: Record<string, unknown>): Promise<boolean> {
+  if (!env.BOT_TOKEN) return false;
+  try {
+    const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/" + method, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload)
+    });
+    const result = await response.json().catch(() => null) as { ok?: boolean } | null;
+    return response.ok && result?.ok === true;
+  } catch { return false; }
+}
+async function sendTelegramText(env: Env, chatId: string | number, text: string): Promise<boolean> {
+  return telegramSend(env, "sendMessage", { chat_id: chatId, text: text.slice(0, 4000), disable_web_page_preview: true });
+}
+async function notifyAdmin(env: Env, text: string): Promise<boolean> {
+  const chatId = String(env.ADMIN_TELEGRAM_ID || "").trim();
+  if (!/^\\d+$/.test(chatId)) return false;
+  return sendTelegramText(env, chatId, text);
+}
+async function notifyAdminReceipt(env: Env, text: string, bytes: ArrayBuffer, contentType: string, filename: string): Promise<boolean> {
+  const chatId = String(env.ADMIN_TELEGRAM_ID || "").trim();
+  if (!/^\\d+$/.test(chatId) || !env.BOT_TOKEN) return false;
+  const method = contentType.startsWith("image/") ? "sendPhoto" : "sendDocument";
+  const field = method === "sendPhoto" ? "photo" : "document";
+  try {
+    const form = new FormData();
+    form.set("chat_id", chatId);
+    form.set("caption", text.slice(0, 1000));
+    form.set(field, new Blob([bytes], { type: contentType }), filename);
+    const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/" + method, { method: "POST", body: form });
+    const result = await response.json().catch(() => null) as { ok?: boolean } | null;
+    if (response.ok && result?.ok === true) return true;
+  } catch {}
+  await notifyAdmin(env, text + "\\n⚠️ ارسال فایل در تلگرام ناموفق بود؛ رسید در پنل مدیریت ذخیره شده است.");
+  return false;
+}
 
 
 async function botVaultKey(env: Env): Promise<CryptoKey> {
@@ -189,7 +225,7 @@ async function telegramWebhook(request: Request, env: Env): Promise<Response> {
   const supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
   if (!env.TELEGRAM_WEBHOOK_SECRET || supplied !== env.TELEGRAM_WEBHOOK_SECRET) return err("Unauthorized", 401);
   const update = await bodyJson(request);
-  const message = update?.message as { chat?: { id?: number }; text?: string; from?: { first_name?: string } } | undefined;
+  const message = update?.message as { chat?: { id?: number }; text?: string; from?: { id?: number; first_name?: string } } | undefined;
   const chatId = message?.chat?.id;
   if (!chatId || !env.BOT_TOKEN || !env.WEB_APP_URL) return json({ ok: true });
   const raw = (message?.text || "").trim();
@@ -200,12 +236,14 @@ async function telegramWebhook(request: Request, env: Env): Promise<Response> {
   } else if (command === "/support") {
     text = "برای پیگیری مستقیم، از راه ارتباطی پشتیبانی استفاده کن یا از بخش پشتیبانی داخل پنل درخواست ثبت کن.";
   }
+  const isAdminChat = String(message?.from?.id ?? "") === String(env.ADMIN_TELEGRAM_ID || "").trim();
   const payload = {
     chat_id: chatId,
     text,
     reply_markup: {
       inline_keyboard: [
         [{ text: "ورود به KingFazl", web_app: { url: env.WEB_APP_URL } }],
+        ...(isAdminChat ? [[{ text: "🛠 پنل مدیریت", web_app: { url: env.WEB_APP_URL } }]] : []),
         [{ text: "پشتیبانی مستقیم", url: "https://t.me/Amir_git7" }]
       ],
     },
@@ -464,7 +502,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const id=uuid();
     await env.DB.prepare("INSERT INTO topup_requests(id,user_id,amount_toman,status) VALUES (?,?,?,'submitted')").bind(id,user.id,amount).run();
     await audit(env,user.id,"topup.submitted","topup",id,{amount_toman:amount});
-    return json({ok:true,request:{id,amount_toman:amount,status:"submitted"}},201);
+    const adminNotified = await notifyAdmin(env, "💳 درخواست شارژ جدید در KingFazl\\nکاربر: " + user.display_name + "\\nشناسه تلگرام: " + user.telegram_user_id + "\\nمبلغ: " + new Intl.NumberFormat("fa-IR").format(amount) + " تومان\\nشناسه درخواست: " + id);
+    return json({ok:true,admin_notified:adminNotified,request:{id,amount_toman:amount,status:"submitted"}},201);
   }
 
 
@@ -493,7 +532,9 @@ async function handle(request: Request, env: Env): Promise<Response> {
       await env.DB.prepare("UPDATE topup_requests SET receipt_object_key=?,receipt_blob=?,receipt_content_type=? WHERE id=? AND user_id=?").bind(key,bytes,type,topup.id,user.id).run();
     }
     await audit(env,user.id,"topup.receipt_uploaded","topup",topup.id);
-    return json({ok:true,uploaded:true});
+    const receiptMessage = "🧾 رسید پرداخت جدید در KingFazl\\nکاربر: " + user.display_name + "\\nشناسه تلگرام: " + user.telegram_user_id + "\\nشناسه درخواست: " + topup.id;
+    const adminNotified = await notifyAdminReceipt(env, receiptMessage, bytes, type, "kingfazl-receipt-" + topup.id + "." + ext);
+    return json({ok:true,uploaded:true,admin_notified:adminNotified});
   }
 
   if (path === "/api/orders" && request.method === "GET") {
@@ -562,7 +603,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
       env.DB.prepare("INSERT INTO support_messages(id,ticket_id,sender_user_id,body) VALUES (?,?,?,?)").bind(uuid(),id,user.id,message),
     ]);
     await audit(env,user.id,"support.created","ticket",id);
-    return json({ok:true,ticket:{id,subject,status:"open"}},201);
+    const adminNotified = await notifyAdmin(env, "📩 درخواست پشتیبانی جدید در KingFazl\\nکاربر: " + user.display_name + "\\nشناسه تلگرام: " + user.telegram_user_id + "\\nموضوع: " + subject + "\\nپیام: " + message + "\\nشناسه تیکت: " + id);
+    return json({ok:true,admin_notified:adminNotified,ticket:{id,subject,status:"open"}},201);
   }
   const ticketMatch=path.match(/^\/api\/support\/([a-f0-9-]+)$/i);
   if(ticketMatch && request.method==="GET"){
@@ -580,7 +622,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
       env.DB.prepare("INSERT INTO support_messages(id,ticket_id,sender_user_id,body) VALUES (?,?,?,?)").bind(uuid(),ticketMatch[1],user.id,message),
       env.DB.prepare("UPDATE support_tickets SET status='waiting_support',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").bind(ticketMatch[1]),
     ]);
-    return json({ok:true},201);
+    const adminNotified = await notifyAdmin(env, "📩 پیام جدید پشتیبانی در KingFazl\\nکاربر: " + user.display_name + "\\nشناسه تلگرام: " + user.telegram_user_id + "\\nپیام: " + message + "\\nشناسه تیکت: " + ticketMatch[1]);
+    return json({ok:true,admin_notified:adminNotified},201);
   }
 
   if(path.startsWith("/api/admin")){
@@ -680,7 +723,9 @@ async function handle(request: Request, env: Env): Promise<Response> {
         env.DB.prepare("INSERT INTO notifications(id,user_id,title,body,kind) VALUES (?,?,?,?,?)").bind(uuid(),ticket.user_id,"پاسخ پشتیبانی",message.slice(0,300),"support")
       ]);
       await audit(env,user.id,"support.replied","ticket",ticket.id,{status});
-      return json({ok:true});
+      const recipient = await env.DB.prepare("SELECT telegram_user_id FROM users WHERE id=?").bind(ticket.user_id).first<{telegram_user_id:string}>();
+      const telegramDelivered = recipient ? await sendTelegramText(env, recipient.telegram_user_id, "پاسخ پشتیبانی KingFazl:\\n" + message) : false;
+      return json({ok:true,telegram_delivered:telegramDelivered});
     }
     const userStatus=path.match(/^\/api\/admin\/users\/([^/]+)\/status$/);
     if(userStatus && request.method==="POST"){
