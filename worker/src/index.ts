@@ -789,7 +789,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       return json({projects:r.results});
     }
 
-    const adminProject=path.match(/^\\/api\\/admin\\/projects\\/([a-f0-9-]+)$/i);
+    const adminProject=path.match(/^\/api\/admin\/projects\/([a-f0-9-]+)$/i);
     if(adminProject && request.method==="PATCH"){
       const b=await bodyJson(request); if(!b) return err("درخواست نامعتبر است.");
       const status=textField(b.status,20);
