@@ -193,7 +193,7 @@ async function telegramWebhook(request: Request, env: Env): Promise<Response> {
   const chatId = message?.chat?.id;
   if (!chatId || !env.BOT_TOKEN || !env.WEB_APP_URL) return json({ ok: true });
   const raw = (message?.text || "").trim();
-  const command = raw.split(/\\s+/)[0].split("@")[0].toLowerCase();
+  const command = raw.split(/\s+/)[0].split("@")[0].toLowerCase();
   let text = "برای مدیریت پروژه‌ها، کیف پول و پشتیبانی از دکمه ورود به KingFazl استفاده کن.";
   if (command === "/start" || command === "/help") {
     text = "به کارخانه ایده KingFazl خوش آمدی. از اینجا می‌توانی وب‌سایت، فروشگاه، ربات، اپلیکیشن و ابزار هوشمندت را مدیریت کنی.";
