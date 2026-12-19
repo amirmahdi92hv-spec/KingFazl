@@ -96,6 +96,6 @@ jobs:
             --data-urlencode "secret_token=${WEBHOOK_SECRET}" \
             --data-urlencode 'allowed_updates=["message"]' | grep -q '"ok":true'
           curl -fsS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/setChatMenuButton" \
-            --data-urlencode 'menu_button={"type":"web_app","text":"KingFazl","web_app":{"url":"https://kingfazl-itglts3ov-footkf.vercel.app"}}' | grep -q '"ok":true'
+            --data-urlencode 'menu_button={"type":"web_app","text":"KingFazl","web_app":{"url":"https://kingfazl-app-git-kingfazl-platform-foundation-footkf.vercel.app"}}' | grep -q '"ok":true'
           curl -fsS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/setMyCommands" \
             --data-urlencode 'commands=[{"command":"start","description":"باز کردن KingFazl"},{"command":"help","description":"راهنمای استفاده"},{"command":"support","description":"ارتباط با پشتیبانی"}]' | grep -q '"ok":true'
