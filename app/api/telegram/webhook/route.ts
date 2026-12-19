@@ -15,8 +15,9 @@ export async function POST(request: NextRequest) {
   const message = update?.message;
   const text = typeof message?.text === "string" ? message.text.trim() : "";
   const chatId = message?.chat?.id;
+  const command = text.split(/\\s+/)[0].split("@")[0];
 
-  if (!chatId || !/^\\/start(?:\\s|$)/.test(text)) {
+  if (!chatId || command !== "/start") {
     return NextResponse.json({ ok: true });
   }
 
