@@ -94,7 +94,7 @@ jobs:
           curl -fsS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/setWebhook" \
             --data-urlencode "url=https://kingfazl-platform-api.amirmahdi92hv.workers.dev/telegram/webhook" \
             --data-urlencode "secret_token=${WEBHOOK_SECRET}" \
-            --data-urlencode 'allowed_updates=["message"]' | grep -q '"ok":true'
+            --data-urlencode 'allowed_updates=["message","callback_query"]' | grep -q '"ok":true'
           curl -fsS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/setChatMenuButton" \
             --data-urlencode 'menu_button={"type":"web_app","text":"KingFazl","web_app":{"url":"https://kingfazl-app.vercel.app"}}' | grep -q '"ok":true'
           curl -fsS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/setMyCommands" \
