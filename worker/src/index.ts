@@ -559,7 +559,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     return json({ok:true,artifact_id:artifactId,html,expires_in_hours:72,status:"preview"},201);
   }
   if (projectMatch && request.method === "GET" && path.endsWith("/artifact")) {
-    const artifact = await env.DB.prepare("SELECT id,filename,content_text,expires_at FROM project_artifacts WHERE project_id=? AND user_id=? ORDER BY created_at DESC LIMIT 1").bind(projectMatch[1],user.id).first<{id:string;filename:string;content_text:string;expires_at:string}>();
+    const artifact = await env.DB.prepare("SELECT a.id,a.filename,a.content_text,a.expires_at FROM project_artifacts a JOIN projects p ON p.id=a.project_id WHERE a.project_id=? AND a.user_id=? AND p.status NOT IN ('paused','archived') ORDER BY a.created_at DESC LIMIT 1").bind(projectMatch[1],user.id).first<{id:string;filename:string;content_text:string;expires_at:string}>();
     if (!artifact) return err("پیش‌نمایشی برای این پروژه ثبت نشده است.",404);
     if (new Date(artifact.expires_at).getTime() <= Date.now()) return err("مهلت پیش‌نمایش تمام شده است.",410);
     return json({artifact_id:artifact.id,filename:artifact.filename,html:artifact.content_text,expires_at:artifact.expires_at});
@@ -578,6 +578,10 @@ async function handle(request: Request, env: Env): Promise<Response> {
     if (status==="draft" && current.status!=="paused") return err("فقط پروژه متوقف‌شده قابل ادامه است.",409);
     const r = await env.DB.prepare("UPDATE projects SET status=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND user_id=? AND status<>'building'").bind(status,projectMatch[1],user.id).run();
     if (!r.meta.changes) return err("تغییر وضعیت پروژه انجام نشد.",409);
+    if(status==="paused" || status==="archived"){
+      await env.DB.prepare("UPDATE project_artifacts SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE project_id=?").bind(projectMatch[1]).run();
+      await env.DB.prepare("UPDATE projects SET preview_url=NULL,preview_expires_at=NULL WHERE id=?").bind(projectMatch[1]).run();
+    }
     await audit(env,user.id,"project."+status,"project",projectMatch[1]);
     return json({ok:true,status});
   }
@@ -798,6 +802,10 @@ async function handle(request: Request, env: Env): Promise<Response> {
       if(!current || current.status==="building" || current.status==="archived") return err("پروژه پیدا نشد یا قابل تغییر نیست.",409);
       if(status==="draft" && current.status!=="paused") return err("فقط پروژه متوقف‌شده قابل ادامه است.",409);
       await env.DB.prepare("UPDATE projects SET status=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").bind(status,adminProject[1]).run();
+      if(status==="paused" || status==="archived"){
+        await env.DB.prepare("UPDATE project_artifacts SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE project_id=?").bind(adminProject[1]).run();
+        await env.DB.prepare("UPDATE projects SET preview_url=NULL,preview_expires_at=NULL WHERE id=?").bind(adminProject[1]).run();
+      }
       await audit(env,user.id,"admin.project."+status,"project",adminProject[1]);
       return json({ok:true,status});
     }
