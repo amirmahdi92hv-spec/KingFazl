@@ -255,39 +255,97 @@ async function createUserBot(request: Request, env: Env, user: User): Promise<Re
 }
 
 async function telegramWebhook(request: Request, env: Env): Promise<Response> {
-  const supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
-  if (!env.TELEGRAM_WEBHOOK_SECRET || supplied !== env.TELEGRAM_WEBHOOK_SECRET) return err("Unauthorized", 401);
-  const update = await bodyJson(request);
-  const message = update?.message as { chat?: { id?: number }; text?: string; from?: { id?: number; first_name?: string } } | undefined;
-  const chatId = message?.chat?.id;
-  if (!chatId || !env.BOT_TOKEN || !env.WEB_APP_URL) return json({ ok: true });
-  const raw = (message?.text || "").trim();
-  const command = raw.split(/\s+/)[0].split("@")[0].toLowerCase();
-  let text = "برای مدیریت پروژه‌ها، کیف پول و پشتیبانی از دکمه ورود به KingFazl استفاده کن.";
-  if (command === "/start" || command === "/help") {
-    text = "به کارخانه ایده KingFazl خوش آمدی. از اینجا می‌توانی وب‌سایت، فروشگاه، ربات، اپلیکیشن و ابزار هوشمندت را مدیریت کنی.";
-  } else if (command === "/support") {
-    text = "برای پیگیری مستقیم، از راه ارتباطی پشتیبانی استفاده کن یا از بخش پشتیبانی داخل پنل درخواست ثبت کن.";
+  const supplied=request.headers.get("X-Telegram-Bot-Api-Secret-Token")||"";
+  if(!env.TELEGRAM_WEBHOOK_SECRET || supplied!==env.TELEGRAM_WEBHOOK_SECRET) return err("Unauthorized",401);
+  const update=await bodyJson(request);
+  const adminId=String(env.ADMIN_TELEGRAM_ID||"").trim();
+  const callback=update?.callback_query as any;
+  if(callback){
+    const sender=String(callback.from?.id??"");
+    const chat=String(callback.message?.chat?.id??"");
+    const data=textField(callback.data,100);
+    if(sender!==adminId || chat!==adminId){
+      await telegramSend(env,"answerCallbackQuery",{callback_query_id:callback.id,text:"دسترسی مدیر مجاز نیست.",show_alert:true});
+      return json({ok:true});
+    }
+    if(data.startsWith("kf_topup:")){
+      const parts=data.split(":");
+      const decision=parts[1], id=parts[2];
+      if(!["approve","reject"].includes(decision)||!id||!/^[a-f0-9-]{36}$/i.test(id)){
+        await telegramSend(env,"answerCallbackQuery",{callback_query_id:callback.id,text:"درخواست نامعتبر است.",show_alert:true});
+        return json({ok:true});
+      }
+      if(decision==="approve"){
+        const receipt=await env.DB.prepare("SELECT receipt_object_key FROM topup_requests WHERE id=?").bind(id).first<{receipt_object_key:string|null}>();
+        if(!receipt?.receipt_object_key){
+          await telegramSend(env,"answerCallbackQuery",{callback_query_id:callback.id,text:"رسید ثبت نشده؛ تأیید ممکن نیست.",show_alert:true});
+          return json({ok:true});
+        }
+      }
+      const adminUser=await env.DB.prepare("SELECT id FROM users WHERE telegram_user_id=? AND role='admin'").bind(adminId).first<{id:string}>();
+      if(!adminUser){await telegramSend(env,"answerCallbackQuery",{callback_query_id:callback.id,text:"حساب مدیر در سامانه ثبت نشده است.",show_alert:true});return json({ok:true});}
+      const result=await applyTopupDecision(env,adminUser.id,id,decision as "approve"|"reject",decision==="approve"?"تأیید از ربات تلگرام":"رد از ربات تلگرام");
+      await telegramSend(env,"answerCallbackQuery",{callback_query_id:callback.id,text:result.ok?(decision==="approve"?"شارژ تأیید و ثبت شد.":"رسید رد شد."):result.error,show_alert:!result.ok});
+      if(result.ok){
+        await telegramSend(env,"editMessageReplyMarkup",{chat_id:chat,message_id:callback.message.message_id,reply_markup:{inline_keyboard:[]}});
+        await sendTelegramText(env,chat,(decision==="approve"?"✅ شارژ تأیید شد: ":"❌ رسید رد شد: ")+new Intl.NumberFormat("fa-IR").format(result.amount_toman||0)+" تومان");
+      }
+      return json({ok:true});
+    }
+    if(data.startsWith("kf_support_reply:")){
+      const id=data.slice("kf_support_reply:".length);
+      if(!/^[a-f0-9-]{36}$/i.test(id)){await telegramSend(env,"answerCallbackQuery",{callback_query_id:callback.id,text:"شناسه تیکت نامعتبر است.",show_alert:true});return json({ok:true});}
+      const ticket=await env.DB.prepare("SELECT id,subject FROM support_tickets WHERE id=? AND status<>'closed'").bind(id).first<{id:string;subject:string}>();
+      if(!ticket){await telegramSend(env,"answerCallbackQuery",{callback_query_id:callback.id,text:"این تیکت بسته یا حذف شده است.",show_alert:true});return json({ok:true});}
+      await telegramSend(env,"answerCallbackQuery",{callback_query_id:callback.id,text:"حالت پاسخ فعال شد."});
+      await sendTelegramText(env,chat,"✍️ پاسخ تیکت: "+ticket.subject+"\nمتن پاسخ را در جواب همین پیام بفرست.\n[KF_SUPPORT_REPLY:"+id+"]",{force_reply:true,selective:true});
+      return json({ok:true});
+    }
+    await telegramSend(env,"answerCallbackQuery",{callback_query_id:callback.id,text:"عملیات ناشناخته است."});
+    return json({ok:true});
   }
-  const isAdminChat = String(message?.from?.id ?? "") === String(env.ADMIN_TELEGRAM_ID || "").trim();
-  const payload = {
-    chat_id: chatId,
-    text,
-    reply_markup: {
-      inline_keyboard: [
-        [{ text: "ورود به KingFazl", web_app: { url: env.WEB_APP_URL } }],
-        ...(isAdminChat ? [[{ text: "🛠 پنل مدیریت", web_app: { url: env.WEB_APP_URL } }]] : []),
-        [{ text: "پشتیبانی مستقیم", url: "https://t.me/Amir_git7" }]
-      ],
-    },
+
+  const message=update?.message as any;
+  const chatId=message?.chat?.id;
+  const senderId=String(message?.from?.id??"");
+  if(!chatId||!env.BOT_TOKEN||!env.WEB_APP_URL) return json({ok:true});
+  if(senderId===adminId && String(chatId)===adminId && typeof message?.reply_to_message?.text==="string"){
+    const marker=message.reply_to_message.text.match(/\[KF_SUPPORT_REPLY:([a-f0-9-]{36})\]/i);
+    const reply=textField(message.text,4000);
+    if(marker && reply.length>=2){
+      const ticket=await env.DB.prepare("SELECT id,user_id FROM support_tickets WHERE id=? AND status<>'closed'").bind(marker[1]).first<{id:string;user_id:string}>();
+      const adminUser=await env.DB.prepare("SELECT id FROM users WHERE telegram_user_id=? AND role='admin'").bind(adminId).first<{id:string}>();
+      if(ticket&&adminUser){
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO support_messages(id,ticket_id,sender_user_id,body) VALUES (?,?,?,?)").bind(uuid(),ticket.id,adminUser.id,reply),
+          env.DB.prepare("UPDATE support_tickets SET status='waiting_user',assigned_to=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").bind(adminUser.id,ticket.id),
+          env.DB.prepare("INSERT INTO notifications(id,user_id,title,body,kind) VALUES (?,?,?,?,?)").bind(uuid(),ticket.user_id,"پاسخ پشتیبانی",reply.slice(0,300),"support")
+        ]);
+        await audit(env,adminUser.id,"support.replied.telegram","ticket",ticket.id);
+        const recipient=await env.DB.prepare("SELECT telegram_user_id FROM users WHERE id=?").bind(ticket.user_id).first<{telegram_user_id:string}>();
+        const delivered=recipient?await sendTelegramText(env,recipient.telegram_user_id,"پاسخ پشتیبانی KingFazl:\n"+reply):false;
+        await sendTelegramText(env,chatId,delivered?"✅ پاسخ برای کاربر ارسال شد.":"⚠️ پاسخ ثبت شد، اما ارسال به تلگرام کاربر ناموفق بود.");
+        return json({ok:true});
+      }
+    }
+  }
+  const raw=(message?.text||"").trim();
+  const command=raw.split(/\s+/)[0].split("@")[0].toLowerCase();
+  let text="برای مدیریت پروژه‌ها، کیف پول و پشتیبانی از دکمه ورود به KingFazl استفاده کن.";
+  if(command==="/start"||command==="/help") text="به کارخانه ایده KingFazl خوش آمدی. از اینجا می‌توانی وب‌سایت، فروشگاه، ربات، اپلیکیشن و ابزار هوشمندت را مدیریت کنی.";
+  else if(command==="/support") text="برای پیگیری مستقیم، از راه ارتباطی پشتیبانی استفاده کن یا از بخش پشتیبانی داخل پنل درخواست ثبت کن.";
+  const isAdminChat=senderId===adminId;
+  const payload={
+    chat_id:chatId,text,
+    reply_markup:{inline_keyboard:[
+      [{text:"ورود به KingFazl",web_app:{url:env.WEB_APP_URL}}],
+      ...(isAdminChat?[[{text:"🛠 پنل مدیریت",web_app:{url:env.WEB_APP_URL}}]]:[]),
+      [{text:"پشتیبانی مستقیم",url:"https://t.me/Amir_git7"}]
+    ]}
   };
-  const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/sendMessage", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) return err("Telegram delivery failed", 502);
-  return json({ ok: true });
+  const response=await fetch("https://api.telegram.org/bot"+env.BOT_TOKEN+"/sendMessage",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
+  if(!response.ok) return err("Telegram delivery failed",502);
+  return json({ok:true});
 }
 
 async function handle(request: Request, env: Env): Promise<Response> {
