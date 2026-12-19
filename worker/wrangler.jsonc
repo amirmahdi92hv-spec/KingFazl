@@ -4,6 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-18",
   "workers_dev": true,
+  // Stable Vercel project domain shared by Telegram Mini App and CORS.
   "vars": {
     "ADMIN_TELEGRAM_ID": "6597994703",
     "FRONTEND_ORIGIN": "https://kingfazl-app.vercel.app",
