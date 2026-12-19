@@ -798,6 +798,24 @@ async function handle(request: Request, env: Env): Promise<Response> {
       return json({projects:r.results});
     }
 
+    if(path==="/api/admin/bots" && request.method==="GET"){
+      const r=await env.DB.prepare("SELECT b.id,b.title,b.bot_username,b.status,b.expires_at,b.created_at,b.message_count,u.display_name,u.telegram_user_id FROM user_bots b JOIN users u ON u.id=b.user_id ORDER BY b.created_at DESC LIMIT 100").all();
+      return json({bots:r.results});
+    }
+    const adminBot=path.match(/^\/api\/admin\/bots\/([a-f0-9-]+)$/i);
+    if(adminBot && request.method==="DELETE"){
+      const bot=await env.DB.prepare("SELECT id,token_cipher,token_iv FROM user_bots WHERE id=?").bind(adminBot[1]).first<any>();
+      if(!bot) return err("ربات پیدا نشد.",404);
+      try {
+        const token=await decryptBotToken(bot.token_cipher,bot.token_iv,env);
+        const stopped=await fetch("https://api.telegram.org/bot"+token+"/deleteWebhook",{method:"POST"});
+        if(!stopped.ok) return err("قطع اتصال ربات در تلگرام ناموفق بود؛ حذف انجام نشد.",502);
+      } catch { return err("قطع اتصال ربات ناموفق بود؛ حذف انجام نشد.",502); }
+      await env.DB.prepare("DELETE FROM user_bots WHERE id=?").bind(bot.id).run();
+      await audit(env,user.id,"telegram_bot.admin_deleted","telegram_bot",bot.id);
+      return json({ok:true});
+    }
+
     const adminProject=path.match(/^\/api\/admin\/projects\/([a-f0-9-]+)$/i);
     if(adminProject && request.method==="PATCH"){
       const b=await bodyJson(request); if(!b) return err("درخواست نامعتبر است.");
